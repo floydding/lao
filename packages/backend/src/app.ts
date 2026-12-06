@@ -1,0 +1,104 @@
+import { readdir, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { serveStatic } from "@hono/node-server/serve-static";
+import { Hono } from "hono";
+import { streamSSE } from "hono/streaming";
+import { SessionManager } from "./session.js";
+
+const frontend = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
+
+export function createApp(manager: SessionManager, port: number): Hono {
+  const app = new Hono();
+  const allowedHosts = new Set([`127.0.0.1:${port}`, "127.0.0.1:5173"]);
+
+  app.use("*", async (c, next) => {
+    const host = c.req.header("host");
+    const origin = c.req.header("origin");
+    if (!host || !allowedHosts.has(host) || (origin && origin !== `http://${host}`)) {
+      return c.json({ error: "Untrusted host or origin" }, 403);
+    }
+    if (c.req.path.startsWith("/api/") && c.req.method !== "GET") {
+      if (!origin || !c.req.header("content-type")?.toLowerCase().startsWith("application/json")) {
+        return c.json({ error: "Same-origin JSON request required" }, 403);
+      }
+    }
+    await next();
+  });
+
+  app.onError((error, c) => {
+    console.error("Request failed:", error);
+    return c.json({ error: error.message }, 400);
+  });
+
+  app.get("/api/directories", async (c) => {
+    const path = c.req.query("path") ?? homedir();
+    if (!isAbsolute(path)) throw new Error("Directory must be an absolute path");
+    const directory = await realpath(path);
+    if (!(await stat(directory)).isDirectory()) throw new Error("Path is not a directory");
+    const entries = await readdir(directory, { withFileTypes: true });
+    const directories = entries.filter((entry) => entry.isDirectory())
+      .map((entry) => ({ name: entry.name, path: join(directory, entry.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return c.json({ path: directory, parent: dirname(directory), directories });
+  });
+
+  app.get("/api/events", (c) => streamSSE(c, async (stream) => {
+    let unsubscribe = () => {};
+    let resolveClosed: () => void = () => {};
+    const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
+    let writes = Promise.resolve();
+    stream.onAbort(() => { unsubscribe(); resolveClosed(); });
+    unsubscribe = manager.subscribe((state) => {
+      writes = writes.then(() => stream.writeSSE({ event: "state", data: JSON.stringify(state), id: String(state.revision) }))
+        .catch(() => { unsubscribe(); resolveClosed(); });
+    });
+    await closed;
+    unsubscribe();
+  }));
+
+  app.get("/api/state", (c) => c.json(manager.snapshot()));
+  app.post("/api/session", async (c) => {
+    const body: unknown = await c.req.json();
+    if (!isRecord(body) || typeof body.cwd !== "string") throw new Error("A directory is required");
+    await manager.start(body.cwd);
+    return c.json(manager.snapshot(), 201);
+  });
+  app.delete("/api/session", async (c) => {
+    await manager.stop();
+    return c.json({ ok: true });
+  });
+  app.post("/api/prompt", async (c) => {
+    const body: unknown = await c.req.json();
+    if (!isRecord(body) || typeof body.text !== "string" || !body.text.trim()) throw new Error("Prompt cannot be empty");
+    const state = manager.snapshot();
+    if (state.status !== "ready" || state.promptPending) throw new Error("Session is not ready for a prompt");
+    void manager.prompt(body.text).catch((error: unknown) => console.error("Prompt failed:", error));
+    return c.json({ ok: true }, 202);
+  });
+  app.post("/api/cancel", async (c) => {
+    await manager.cancel();
+    return c.json({ ok: true });
+  });
+  app.post("/api/config", async (c) => {
+    const body: unknown = await c.req.json();
+    if (!isRecord(body) || typeof body.id !== "string" || typeof body.value !== "string") throw new Error("Invalid configuration");
+    await manager.setConfig(body.id, body.value);
+    return c.json({ ok: true });
+  });
+  app.post("/api/interaction", async (c) => {
+    const body: unknown = await c.req.json();
+    if (!isRecord(body) || typeof body.id !== "string") throw new Error("Invalid interaction");
+    manager.respond(body.id, body.value);
+    return c.json({ ok: true });
+  });
+
+  app.use("/*", serveStatic({ root: frontend }));
+  app.get("/", serveStatic({ path: join(frontend, "index.html") }));
+  return app;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

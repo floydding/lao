@@ -12,7 +12,9 @@
     "db:migrate": "drizzle-kit migrate"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.1",
     "@hono/node-server": "^1.19.0",
+    "ajv": "^8.20.0",
     "better-sqlite3": "^13.2.0",
     "dotenv": "^17.2.0",
     "drizzle-orm": "^0.44.0",
