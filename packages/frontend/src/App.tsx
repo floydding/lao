@@ -1,20 +1,12 @@
-import React, { useEffect, useState, type FormEvent } from "react";
+import React, { useEffect, useRef, useState, type FormEvent } from "react";
+import ReactMarkdown from "react-markdown";
+import { FolderOpen, MessageSquare, ListTodo, Square, Send } from "lucide-react";
 import type { SessionState } from "../../backend/src/session";
+import { TaskPanel } from "./TaskPanel";
+import { request } from "./api";
 
 type Directory = { path: string; parent: string; directories: Array<{ name: string; path: string }> };
 type FormValue = string | number | boolean | string[];
-
-async function request<T>(path: string, method = "GET", body?: unknown): Promise<T> {
-  const response = await fetch(path, {
-    method,
-    ...(method !== "GET" ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {}) } : {}),
-  });
-  const data: unknown = await response.json();
-  if (!response.ok) {
-    throw new Error(isRecord(data) && typeof data.error === "string" ? data.error : `Request failed (${response.status})`);
-  }
-  return data as T;
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -27,17 +19,35 @@ export function App() {
   const [error, setError] = useState("");
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
+  const [workspace, setWorkspace] = useState<string | null>(null);
+  const [browsing, setBrowsing] = useState(true);
+  const [view, setView] = useState<"conversation" | "tasks">("conversation");
+  const conversationRef = useRef<HTMLElement>(null);
+  const followConversation = useRef(true);
+  const active = state && state.status !== "idle" && state.status !== "failed";
+  const selectedWorkspace = active ? state.cwd : workspace;
+  const showBrowser = !active && browsing;
 
   useEffect(() => {
     const stream = new EventSource("/api/events");
     stream.onopen = () => setConnected(true);
     stream.onerror = () => setConnected(false);
     stream.addEventListener("state", (event: MessageEvent<string>) => {
-      setState(JSON.parse(event.data) as SessionState);
+      const next = JSON.parse(event.data) as SessionState;
+      setState(next);
+      if (next.cwd && next.status !== "idle" && next.status !== "failed") {
+        setWorkspace(next.cwd);
+        setBrowsing(false);
+      }
     });
     void browse();
     return () => stream.close();
   }, []);
+
+  useEffect(() => {
+    const element = conversationRef.current;
+    if (element && followConversation.current) element.scrollTop = element.scrollHeight;
+  }, [state?.transcript, state?.interactions, view]);
 
   async function browse(path?: string) {
     try {
@@ -69,74 +79,102 @@ export function App() {
   }
 
   return (
-    <main>
-      <header>
-        <div><h1>Lao</h1><p>Local Copilot session</p></div>
-        <span role="status" className={connected ? "connected" : "disconnected"}>{connected ? "Connected" : "Reconnecting…"}</span>
-      </header>
-      {(error || state?.error) && <p role="alert" className="error">{error || state?.error}</p>}
-      {!state || state.status === "idle" || state.status === "failed" ? (
-        <section>
-          <h2>Choose a workspace</h2>
-          <p>Copilot runs on this computer with your account and permissions. A workspace is not a sandbox.</p>
+    <main className="app-shell">
+      <aside className="sidebar">
+        <div className="brand"><div><h1>lao<span>.</span></h1><p>Local agent orchestrator</p></div><span className="version">LOCAL</span></div>
+        <div className="sidebar-label">WORKSPACE</div>
+        <div className="workspace-card">
+          <FolderOpen size={17} aria-hidden="true" />
+          <div><strong>{selectedWorkspace?.split("/").filter(Boolean).at(-1) || (selectedWorkspace ? "/" : "Choose a workspace")}</strong><small className="path">{selectedWorkspace || "Select a local directory"}</small></div>
+        </div>
+        {!active && <button className="secondary full" onClick={() => setBrowsing(true)}>Browse directories</button>}
+        <div className="sidebar-label nav-label">WORKSPACE VIEWS</div>
+        <nav aria-label="Workspace views">
+          <button className={view === "conversation" ? "nav-item selected" : "nav-item"} onClick={() => setView("conversation")}><MessageSquare size={17} /> Session {Boolean(state?.interactions.length) && <span className="pending-indicator">Needs attention</span>}</button>
+          <button className={view === "tasks" ? "nav-item selected" : "nav-item"} onClick={() => setView("tasks")}><ListTodo size={17} /> Tasks</button>
+        </nav>
+        <div className="sidebar-footer"><span role="status" className={connected ? "connection connected" : "connection disconnected"}><i />{connected ? "Connected" : "Reconnecting…"}</span><p>Running locally on your machine</p></div>
+      </aside>
+      <div className="main-area">
+        <header className="topbar"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>{view === "conversation" ? "Session" : "Tasks"}</h2></div>
+          {state?.status === "ready" && <button className="secondary" disabled={busy} onClick={() => {
+            if (window.confirm("Stop the session? Its conversation will not be restored.")) void action("/api/session", "DELETE");
+          }}><Square size={14} /> Stop session</button>}
+        </header>
+        {(error || state?.error) && <p role="alert" className="error">{error || state?.error}</p>}
+        {showBrowser && <section className="browser">
+          <div className="section-heading"><div><span className="eyebrow">GET STARTED</span><h3>Choose a workspace</h3><p>Select the local directory where you want to work.</p></div>{workspace && <button className="text-button" onClick={() => setBrowsing(false)}>Close</button>}</div>
+          <p className="notice">Copilot runs with your account and permissions. A workspace is not a sandbox.</p>
           {directory && <>
-            <p className="path">{directory.path}</p>
-            <button type="button" onClick={() => void browse(directory.parent)} disabled={directory.path === directory.parent}>Parent directory</button>
-            <ul className="directories">
-              {directory.directories.map((entry) => <li key={entry.path}><button type="button" onClick={() => void browse(entry.path)}>{entry.name}/</button></li>)}
-            </ul>
-            <button type="button" disabled={busy || !connected} onClick={() => {
-              if (window.confirm(`Start Copilot in ${directory.path}? The agent may read files and request permission to make changes.`)) {
-                void action("/api/session", "POST", { cwd: directory.path });
-              }
-            }}>Start session here</button>
+            <div className="directory-path"><FolderOpen size={16} /><span className="path">{directory.path}</span><button className="text-button" onClick={() => void browse(directory.parent)} disabled={directory.path === directory.parent}>Go up</button></div>
+            <ul className="directories">{directory.directories.map((entry) => <li key={entry.path}><button onClick={() => void browse(entry.path)}><FolderOpen size={16} />{entry.name}<span>›</span></button></li>)}</ul>
+            <div className="browser-actions"><button className="primary" onClick={() => { setWorkspace(directory.path); setBrowsing(false); }}>Use this workspace</button>
+              <button className="secondary" disabled={busy || !connected} onClick={() => {
+                setWorkspace(directory.path); setBrowsing(false); void action("/api/session", "POST", { cwd: directory.path });
+              }}>Start session here</button></div>
           </>}
-        </section>
-      ) : state.status === "starting" || state.status === "stopping" ? (
-        <section><p role="status">{state.status === "starting" ? `Starting Copilot in ${state.cwd}…` : "Stopping session…"}</p>{state.status === "starting" && <button onClick={() => void action("/api/session", "DELETE")}>Stop</button>}</section>
-      ) : (
-        <>
-          <section className="session-bar">
-            <div><strong>Workspace:</strong> <span className="path">{state.cwd}</span></div>
-            <button type="button" disabled={busy} onClick={() => {
-              if (window.confirm("Stop the session? Its conversation will not be restored.")) void action("/api/session", "DELETE");
-            }}>Stop session</button>
-          </section>
-          <ConfigControls state={state} disabled={busy || !connected} change={(id, value) => void action("/api/config", "POST", { id, value })} />
-          <section className="conversation" aria-label="Conversation" aria-live="polite">
-            {state.transcript.length === 0 && <p>Send a prompt to begin.</p>}
-            {state.transcript.map((entry, index) => (
-              <article key={index} className={entry.kind}>
-                <strong>{entry.kind === "user" ? "You" : entry.kind === "agent" ? "Copilot" : "Tool activity"}</strong>
-                <pre>{entry.text}</pre>
-              </article>
-            ))}
-          </section>
-          {state.interactions.map((interaction) => interaction.kind === "permission" ? (
-            <section className="interaction" key={interaction.id}>
-              <h2>Permission requested</h2>
-              <p>Review the operation and full details before choosing. Always-allow choices may reduce future oversight.</p>
-              <pre>{JSON.stringify(interaction.request.toolCall, null, 2)}</pre>
-              {interaction.request.options.map((option) => (
-                <button key={option.optionId} disabled={busy || !connected} onClick={() => void action("/api/interaction", "POST", { id: interaction.id, value: option.optionId })}>
-                  {option.name} ({option.kind})
-                </button>
+        </section>}
+        {!showBrowser && view === "tasks" && (selectedWorkspace ? <TaskPanel key={selectedWorkspace} directory={selectedWorkspace} copyPrompt={(text) => {
+          if (prompt.trim() && !window.confirm("Replace your current draft with this task prompt?")) return;
+          setPrompt(text); setView("conversation");
+        }} /> : <div className="empty"><h3>Select a workspace first</h3><p>Tasks are stored per local directory.</p><button className="primary" onClick={() => setBrowsing(true)}>Choose a workspace</button></div>)}
+        {!showBrowser && view === "conversation" && <>
+          {state?.status === "starting" || state?.status === "stopping" ? (
+            <div className="empty"><p role="status">{state.status === "starting" ? `Starting Copilot in ${state.cwd}…` : "Stopping session…"}</p>{state.status === "starting" && <button className="secondary" onClick={() => void action("/api/session", "DELETE")}>Stop</button>}</div>
+          ) : state?.status !== "ready" ? (
+            <div className="empty"><div className="empty-icon"><MessageSquare size={22} /></div><h3>Ready when you are</h3><p>Start a session to work with Copilot in your local workspace.</p>
+              <button className="primary" disabled={!selectedWorkspace || busy || !connected} onClick={() => {
+                if (selectedWorkspace) void action("/api/session", "POST", { cwd: selectedWorkspace });
+              }}>Start session</button></div>
+          ) : <div className="session">
+            <ConfigControls state={state} disabled={busy || !connected} change={(id, value) => void action("/api/config", "POST", { id, value })} />
+            <section ref={conversationRef} onScroll={(event) => {
+              const element = event.currentTarget;
+              followConversation.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+            }} className="conversation" aria-label="Conversation" aria-live="polite">
+              {state.transcript.length === 0 && <div className="conversation-empty"><h3>What would you like to work on?</h3><p>Ask a question or describe a task to get started.</p></div>}
+              {state.transcript.map((entry, index) => entry.kind === "tool" ? <ToolActivity key={index} text={entry.text} /> : (
+                <article key={index} className={`message ${entry.kind}`}><strong>{entry.kind === "user" ? "You" : "Copilot"}</strong>
+                  {entry.kind === "agent" ? <div className="markdown"><ReactMarkdown>{entry.text}</ReactMarkdown></div> : <p className="user-text">{entry.text}</p>}
+                </article>
               ))}
+              {state.interactions.map((interaction) => interaction.kind === "permission" ? (
+                <section className="interaction" key={interaction.id}>
+                  <h3>Permission requested</h3>
+                  <p>Review the operation and full details before choosing. Always-allow choices may reduce future oversight.</p>
+                  <pre>{JSON.stringify(interaction.request.toolCall, null, 2)}</pre>
+                  {interaction.request.options.map((option) => <button className="secondary" key={option.optionId} disabled={busy || !connected} onClick={() => void action("/api/interaction", "POST", { id: interaction.id, value: option.optionId })}>{option.name} ({option.kind})</button>)}
+                </section>
+              ) : <Clarification key={interaction.id} interaction={interaction} disabled={busy || !connected} submit={(value) => void action("/api/interaction", "POST", { id: interaction.id, value })} />)}
             </section>
-          ) : <Clarification key={interaction.id} interaction={interaction} disabled={busy || !connected} submit={(value) => void action("/api/interaction", "POST", { id: interaction.id, value })} />)}
-          <form onSubmit={(event) => void sendPrompt(event)}>
-            <label htmlFor="prompt">Message Copilot</label>
-            <textarea id="prompt" value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={busy || !connected || state.promptPending} rows={4} />
-            <div className="actions">
-              <button type="submit" disabled={busy || !connected || state.promptPending || !prompt.trim()}>Send</button>
-              {state.promptPending && <button type="button" disabled={busy || !connected} onClick={() => void action("/api/cancel")}>Cancel prompt</button>}
-              <span role="status">{state.promptPending ? `Working${state.foreground ? `: ${state.foreground}` : "…"}` : "Ready"}</span>
-            </div>
-          </form>
-        </>
-      )}
+            <form className="composer" onSubmit={(event) => void sendPrompt(event)}>
+              <label htmlFor="prompt">Message Copilot</label>
+              <textarea id="prompt" placeholder="Ask Copilot to work on something…" value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={busy || !connected || state.promptPending} rows={3} />
+              <div className="composer-footer"><span role="status">{state.promptPending ? `Working${state.foreground ? `: ${state.foreground}` : "…"}` : "Ready"}</span><div className="actions">
+                {state.promptPending && <button className="secondary" type="button" disabled={busy || !connected} onClick={() => void action("/api/cancel")}>Cancel prompt</button>}
+                <button className="primary" type="submit" disabled={busy || !connected || state.promptPending || !prompt.trim()}><Send size={15} /> Send</button>
+              </div></div>
+            </form>
+          </div>}
+        </>}
+      </div>
     </main>
   );
+}
+
+function ToolActivity({ text }: { text: string }) {
+  let title = "Tool activity";
+  let status = "";
+  try {
+    const data: unknown = JSON.parse(text);
+    if (isRecord(data)) {
+      if (typeof data.title === "string") title = data.title;
+      if (typeof data.status === "string") status = data.status.replaceAll("_", " ");
+    }
+  } catch {
+    // Keep unstructured tool output available below.
+  }
+  return <details className="tool-activity"><summary><span>{title}</span><small>{status}</small></summary><pre>{text}</pre></details>;
 }
 
 function ConfigControls({ state, disabled, change }: { state: SessionState; disabled: boolean; change: (id: string, value: string) => void }) {
@@ -151,7 +189,7 @@ function ConfigControls({ state, disabled, change }: { state: SessionState; disa
         <select value={option.currentValue} disabled={disabled} onChange={(event) => {
           const value = event.target.value;
           const selected = values.find((entry) => entry.value === value);
-          if (window.confirm(`Change ${option.name} to ${selected?.name ?? value}? ${selected?.description ?? ""}`)) change(option.id, value);
+          if (option.category === "mode" || window.confirm(`Change ${option.name} to ${selected?.name ?? value}? ${selected?.description ?? ""}`)) change(option.id, value);
         }}>
           {values.map((entry, index) => <option key={`${entry.value}-${index}`} value={entry.value}>{entry.name}</option>)}
         </select>
@@ -160,7 +198,7 @@ function ConfigControls({ state, disabled, change }: { state: SessionState; disa
     })}
     {legacyMode && <label>Mode
       <select value={legacyMode.currentModeId} disabled={disabled} onChange={(event) => {
-        if (window.confirm(`Change mode to ${event.target.selectedOptions[0].text}? Some modes may reduce permission prompts.`)) change("legacy-mode", event.target.value);
+        change("legacy-mode", event.target.value);
       }}>
         {legacyMode.availableModes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
       </select>

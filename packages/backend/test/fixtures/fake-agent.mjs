@@ -3,9 +3,14 @@ import readline from "node:readline";
 const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 const result = (id, value) => send({ id, result: value });
 const notify = (method, params) => send({ method, params });
+const scenario = process.argv[2];
 const configOptions = [{
   type: "select", id: "model", name: "Model", category: "model",
-  currentValue: "one", options: [{ value: "one", name: "One" }, { value: "two", name: "Two" }],
+  currentValue: scenario === "already-auto" ? "auto" : "one",
+  options: [
+    { value: "one", name: "One" }, { value: "two", name: "Two" },
+    ...(scenario === "no-auto" ? [] : [{ group: "Automatic", name: "Automatic", options: [{ value: "auto", name: "Auto" }] }]),
+  ],
 }];
 let promptId;
 let requestId = 100;
@@ -18,6 +23,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   } else if (message.method === "session/new") {
     result(message.id, { sessionId: "test-session", configOptions });
   } else if (message.method === "session/set_config_option") {
+    if (message.params.value === "auto" && (scenario === "reject-auto" || scenario === "already-auto")) {
+      send({ id: message.id, error: { code: -32602, message: "Auto model rejected" } });
+      return;
+    }
     configOptions[0].currentValue = message.params.value;
     result(message.id, { configOptions });
   } else if (message.method === "session/prompt") {

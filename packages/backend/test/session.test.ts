@@ -6,7 +6,7 @@ import { SessionManager, type SessionState } from "../src/session.js";
 import { createApp } from "../src/app.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.url));
-const manager = () => new SessionManager(() => spawn(process.execPath, [fixture], { stdio: "pipe" }));
+const manager = (scenario?: string) => new SessionManager(() => spawn(process.execPath, scenario ? [fixture, scenario] : [fixture], { stdio: "pipe" }));
 
 function waitFor(session: SessionManager, predicate: (state: SessionState) => boolean): Promise<SessionState> {
   return new Promise((resolve, reject) => {
@@ -26,6 +26,7 @@ test("streams, reconnects, changes config, and rejects concurrent prompts", asyn
   const session = manager();
   try {
     await session.start(process.cwd());
+    assert.equal(session.snapshot().configOptions[0].currentValue, "auto");
     await assert.rejects(session.start(process.cwd()), /already active/);
     await session.setConfig("model", "two");
     assert.equal(session.snapshot().configOptions[0].currentValue, "two");
@@ -42,6 +43,28 @@ test("streams, reconnects, changes config, and rejects concurrent prompts", asyn
   }
 });
 
+test("keeps an existing Auto model without resetting it", async () => {
+  const session = manager("already-auto");
+  try {
+    await session.start(process.cwd());
+    assert.equal(session.snapshot().configOptions[0].currentValue, "auto");
+  } finally {
+    await session.stop();
+  }
+});
+
+test("reports when Auto is unavailable or rejected instead of starting with another model", async () => {
+  for (const scenario of ["no-auto", "reject-auto"]) {
+    const session = manager(scenario);
+    try {
+      await assert.rejects(session.start(process.cwd()), /Auto model/);
+      assert.equal(session.snapshot().status, "failed");
+      assert.match(session.snapshot().error ?? "", /Auto model/);
+    } finally {
+      await session.stop();
+    }
+  }
+});
 test("requires explicit permission and validates the selected option", async () => {
   const session = manager();
   try {

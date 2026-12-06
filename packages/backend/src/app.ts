@@ -6,10 +6,12 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { SessionManager } from "./session.js";
+import { taskRoutes } from "./task-routes.js";
+import { TaskError, TaskStore } from "./tasks.js";
 
 const frontend = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
 
-export function createApp(manager: SessionManager, port: number): Hono {
+export function createApp(manager: SessionManager, port: number, taskStore = new TaskStore()): Hono {
   const app = new Hono();
   const allowedHosts = new Set([`127.0.0.1:${port}`, "127.0.0.1:5173"]);
 
@@ -29,6 +31,14 @@ export function createApp(manager: SessionManager, port: number): Hono {
 
   app.onError((error, c) => {
     console.error("Request failed:", error);
+    if (error instanceof TaskError) return c.json({ error: error.message }, error.status);
+    if (c.req.path.startsWith("/api/tasks")) {
+      const cause = error.cause instanceof Error ? error.cause : error;
+      if (cause.message.includes("no such table: tasks")) {
+        return c.json({ error: "Task database is not migrated; run db:migrate" }, 503);
+      }
+      return c.json({ error: "Task database request failed" }, 500);
+    }
     return c.json({ error: error.message }, 400);
   });
 
@@ -59,6 +69,7 @@ export function createApp(manager: SessionManager, port: number): Hono {
   }));
 
   app.get("/api/state", (c) => c.json(manager.snapshot()));
+  app.route("/api/tasks", taskRoutes(taskStore));
   app.post("/api/session", async (c) => {
     const body: unknown = await c.req.json();
     if (!isRecord(body) || typeof body.cwd !== "string") throw new Error("A directory is required");

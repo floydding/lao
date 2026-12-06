@@ -147,6 +147,21 @@ export class SessionManager {
       this.state.sessionId = session.sessionId;
       this.state.configOptions = session.configOptions ?? [];
       this.state.modes = session.modes ?? null;
+      const model = this.state.configOptions.find((option) => option.type === "select" && option.category === "model");
+      if (!model || model.type !== "select") throw new Error("Auto model is unavailable: the agent did not provide model selection");
+      if (model.currentValue !== "auto") {
+        const values = model.options.flatMap((entry) => "options" in entry ? entry.options : [entry]);
+        if (!values.some((entry) => entry.value === "auto")) throw new Error("Auto model is unavailable for this agent");
+        const response = await connection.agent.request(acp.methods.agent.session.setConfigOption, {
+          sessionId: session.sessionId, configId: model.id, value: "auto",
+        }, { cancellationSignal: AbortSignal.timeout(30_000), stopWaitingOnCancel: true });
+        if (generation !== this.generation) return;
+        const updatedModel = response.configOptions.find((option) => option.id === model.id);
+        if (!updatedModel || updatedModel.type !== "select" || updatedModel.currentValue !== "auto") {
+          throw new Error("Agent did not select the Auto model");
+        }
+        this.state.configOptions = response.configOptions;
+      }
       this.state.status = "ready";
       this.publish();
     } catch (error) {
