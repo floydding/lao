@@ -6,6 +6,8 @@ Object.defineProperty(globalThis, "window", { value: dom.window });
 Object.defineProperty(globalThis, "document", { value: dom.window.document });
 Object.defineProperty(globalThis, "navigator", { value: dom.window.navigator });
 dom.window.confirm = () => true;
+dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+dom.window.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
 const React = await import("react");
 const { act, cleanup, fireEvent, render, waitFor } = await import("@testing-library/react");
 const { App } = await import("../src/App");
@@ -14,20 +16,23 @@ class FakeEventSource {
   static current: FakeEventSource;
   onopen: (() => void) | null = null;
   onerror: (() => void) | null = null;
-  private handler: ((event: { data: string }) => void) | null = null;
+  private handlers = new Map<string, (event: { data: string }) => void>();
   constructor() { FakeEventSource.current = this; }
-  addEventListener(_type: string, handler: (event: { data: string }) => void) { this.handler = handler; }
+  addEventListener(type: string, handler: (event: { data: string }) => void) { this.handlers.set(type, handler); }
   close() {}
-  state(value: unknown) { this.handler?.({ data: JSON.stringify(value) }); }
+  state(value: unknown) { this.handlers.get("state")?.({ data: JSON.stringify(value) }); }
+  queue(value: unknown) { this.handlers.get("queue")?.({ data: JSON.stringify(value) }); }
 }
 Object.defineProperty(globalThis, "EventSource", { value: FakeEventSource });
 
 const requests: Array<{ url: string; method: string; body: string | undefined }> = [];
 let taskHandler: ((url: string, method: string, body: string | undefined) => Response) | null = null;
+let directoryHandler: ((url: string) => Response) | null = null;
 globalThis.fetch = async (input, init) => {
   const url = String(input);
   requests.push({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : undefined });
   if (url.startsWith("/api/tasks") && taskHandler) return taskHandler(url, init?.method ?? "GET", typeof init?.body === "string" ? init.body : undefined);
+  if (url.startsWith("/api/directories") && directoryHandler) return directoryHandler(url);
   return new Response(JSON.stringify(url.startsWith("/api/directories")
     ? { path: "/workspace", parent: "/", directories: [{ name: "project", path: "/workspace/project" }] }
     : url.startsWith("/api/tasks") ? []
@@ -38,13 +43,85 @@ afterEach(() => {
   cleanup();
   requests.length = 0;
   taskHandler = null;
+  directoryHandler = null;
+  dom.window.localStorage.clear();
   dom.window.confirm = () => true;
+});
+
+test("persists a selected workspace and restores it after reload", async () => {
+  const first = render(<App />);
+  await first.findByText("/workspace");
+  fireEvent.click(first.getByText("Use this workspace"));
+  await waitFor(() => assert.equal(dom.window.localStorage.getItem("lao.workspace"), "/workspace"));
+  first.unmount();
+  const restored = render(<App />);
+  assert.ok(restored.getByText("/workspace"));
+  assert.ok(restored.getByRole("button", { name: "Start session" }));
+  assert.equal(restored.queryByText("Use this workspace"), null);
+});
+
+test("opens and dismisses the directory browser as a modal", async () => {
+  const ui = render(<App />);
+  const dialog = ui.getByRole("dialog", { name: "Choose a workspace" });
+  assert.equal(dialog.hasAttribute("open"), true);
+  await ui.findByText("/workspace");
+  fireEvent(dialog, new dom.window.Event("cancel", { bubbles: true, cancelable: true }));
+  assert.equal(ui.queryByRole("dialog"), null);
+  fireEvent.click(ui.getByRole("button", { name: "Browse directories" }));
+  assert.ok(ui.getByRole("dialog", { name: "Choose a workspace" }));
+  fireEvent.click(ui.getByRole("button", { name: "Close" }));
+  assert.equal(ui.queryByRole("dialog"), null);
+});
+
+test("shows directory errors in the modal and retries the failed path", async () => {
+  let fail = true;
+  directoryHandler = (url) => {
+    if (url.includes("path=") && fail) return new Response(JSON.stringify({ error: "Cannot browse directory" }), { status: 400 });
+    return new Response(JSON.stringify(url.includes("path=")
+      ? { path: "/workspace/project", parent: "/workspace", directories: [] }
+      : { path: "/workspace", parent: "/", directories: [{ name: "project", path: "/workspace/project" }] }), { status: 200 });
+  };
+  const ui = render(<App />);
+  await ui.findByText("project");
+  fireEvent.click(ui.getByText("project"));
+  assert.match((await ui.findByRole("alert")).textContent ?? "", /Cannot browse directory/);
+  fail = false;
+  fireEvent.click(ui.getByRole("button", { name: "Retry" }));
+  await ui.findByText("/workspace/project");
+  assert.equal(ui.queryByRole("alert"), null);
+});
+
+test("an active session replaces the saved workspace", async () => {
+  dom.window.localStorage.setItem("lao.workspace", "/old");
+  const ui = render(<App />);
+  assert.ok(ui.getByText("/old"));
+  await act(() => FakeEventSource.current.state({
+    status: "ready", cwd: "/active", error: null, promptPending: false, foreground: null,
+    transcript: [], configOptions: [], modes: null, interactions: [],
+  }));
+  assert.ok(ui.getByText("/active"));
+  await waitFor(() => assert.equal(dom.window.localStorage.getItem("lao.workspace"), "/active"));
+});
+
+test("shows the selected model and reported context usage in the session", async () => {
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  await act(() => FakeEventSource.current.state({
+    status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null,
+    transcript: [], interactions: [], modes: null,
+    configOptions: [{ id: "model", type: "select", category: "model", name: "Model", currentValue: "auto", options: [{ value: "auto", name: "Auto" }] }],
+    contextUsage: { used: 12345, size: 128000 },
+  }));
+  assert.ok(ui.getByText("Model selected: Auto"));
+  assert.ok(ui.getByText("12,345 / 128,000 tokens"));
+  assert.equal((ui.getByLabelText("Context window usage") as HTMLProgressElement).value, 12345);
 });
 
 test("manages task ordering and copies a prompt without sending it", async () => {
   let tasks = [
     { id: "one", directory: "/workspace", name: "First task", prompt: "Investigate the issue", order: 0, status: "open" },
-    { id: "two", directory: "/workspace", name: "Second task", prompt: "Write tests", order: 1, status: "open" },
+    { id: "done", directory: "/workspace", name: "Completed task", prompt: "Finished", order: 1, status: "done" },
+    { id: "two", directory: "/workspace", name: "Second task", prompt: "Write tests", order: 2, status: "open" },
   ];
   taskHandler = (url, method, body) => {
     if (url === "/api/tasks/order" && method === "PUT") {
@@ -59,8 +136,11 @@ test("manages task ordering and copies a prompt without sending it", async () =>
   fireEvent.click(ui.getByText("Use this workspace"));
   fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
   await ui.findByText("First task");
+  assert.equal(ui.queryByText("Completed task"), null);
+  assert.equal((ui.getByRole("button", { name: "Move First task up" }) as HTMLButtonElement).disabled, true);
+  assert.equal((ui.getByRole("button", { name: "Move Second task down" }) as HTMLButtonElement).disabled, true);
   fireEvent.click(ui.getByRole("button", { name: "Move Second task up" }));
-  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/tasks/order" && entry.body === '{"directory":"/workspace","ids":["two","one"]}')));
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/tasks/order" && entry.body === '{"directory":"/workspace","ids":["two","done","one"]}')));
   await waitFor(() => assert.equal(ui.getAllByRole("listitem")[0].textContent?.includes("Second task"), true));
   fireEvent.click(ui.getAllByText("Copy prompt to session")[0]);
   fireEvent.click(ui.getByRole("button", { name: "Start session" }));
@@ -86,24 +166,72 @@ test("creates and deletes tasks and surfaces database errors", async () => {
   fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
   await ui.findByText("No tasks yet");
   fireEvent.click(ui.getByText("New task"));
+  const newDialog = ui.getByRole("dialog", { name: "New task" });
+  assert.equal(newDialog.hasAttribute("open"), true);
+  assert.equal((ui.getByRole("button", { name: "Save task" }) as HTMLButtonElement).disabled, true);
+  fireEvent(newDialog, new dom.window.Event("cancel", { bubbles: true, cancelable: true }));
+  assert.equal(ui.queryByRole("dialog"), null);
+  fireEvent.click(ui.getByText("New task"));
+  fireEvent.change(ui.getByLabelText("Name"), { target: { value: "Fix bug" } });
+  fireEvent.change(ui.getByLabelText("Prompt"), { target: { value: "Find the cause" } });
+  fireEvent.click(ui.getByText("Save task"));
+  await ui.findByText("Fix bug");
+  assert.equal(ui.queryByRole("dialog"), null);
+  fireEvent.click(ui.getByRole("button", { name: "Delete Fix bug" }));
+  await ui.findByText("No tasks yet");
+  fireEvent.click(ui.getByText("New task"));
   fireEvent.change(ui.getByLabelText("Name"), { target: { value: "Fix bug" } });
   fireEvent.change(ui.getByLabelText("Prompt"), { target: { value: "Find the cause" } });
   fireEvent.click(ui.getByText("Save task"));
   await ui.findByText("Fix bug");
   fireEvent.click(ui.getByRole("button", { name: "Edit Fix bug" }));
+  assert.ok(ui.getByRole("dialog", { name: "Edit task" }));
+  assert.equal((ui.getByLabelText("Name") as HTMLInputElement).value, "Fix bug");
   fireEvent.change(ui.getByLabelText("Status"), { target: { value: "done" } });
   fireEvent.click(ui.getByText("Save task"));
-  await ui.findByText("Done");
+  await ui.findByText("No active tasks");
+  assert.equal(ui.queryByText("Fix bug"), null);
   assert.ok(requests.some((entry) => entry.method === "PATCH" && entry.body?.includes('"status":"done"')));
-  fireEvent.click(ui.getByRole("button", { name: "Delete Fix bug" }));
-  await ui.findByText("No tasks yet");
   taskHandler = () => new Response(JSON.stringify({ error: "Task database is unavailable" }), { status: 503 });
   fireEvent.click(ui.getByText("New task"));
   fireEvent.change(ui.getByLabelText("Name"), { target: { value: "Retry" } });
   fireEvent.change(ui.getByLabelText("Prompt"), { target: { value: "Try again" } });
   fireEvent.click(ui.getByText("Save task"));
   await ui.findByRole("alert");
+  assert.ok(ui.getByRole("dialog", { name: "New task" }).contains(ui.getByRole("alert")));
   assert.match(ui.getByRole("alert").textContent ?? "", /Task database is unavailable/);
+});
+
+test("starts and controls a queue while protecting task edits", async () => {
+  const task = { id: "one", directory: "/workspace", name: "First task", prompt: "Do work", order: 0, status: "open" };
+  taskHandler = () => new Response(JSON.stringify([task]), { status: 200 });
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  await act(() => FakeEventSource.current.onopen?.());
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
+  await ui.findByText("First task");
+  fireEvent.click(ui.getByRole("button", { name: "Start queue" }));
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/queue" && entry.method === "POST")));
+  const queue = { revision: 1, status: "running", directory: "/workspace", current: { id: "one", name: "First task" }, phase: "waiting", completed: 0, total: 2, error: null };
+  await act(() => {
+    FakeEventSource.current.state({ status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null, transcript: [], configOptions: [], modes: null, interactions: [] });
+    FakeEventSource.current.queue(queue);
+  });
+  assert.ok(ui.getByLabelText("Message Copilot"));
+  fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
+  assert.equal((await ui.findByRole("button", { name: "Edit First task" }) as HTMLButtonElement).disabled, true);
+  assert.equal((ui.getByRole("button", { name: "Start queue" }) as HTMLButtonElement).disabled, true);
+  await act(() => FakeEventSource.current.queue({ ...queue, revision: 2 }));
+  assert.ok(ui.getByRole("heading", { name: "Tasks", level: 2 }));
+  fireEvent.click(ui.getByRole("button", { name: "Complete task" }));
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/queue/complete")));
+  await act(() => FakeEventSource.current.queue({ ...queue, revision: 3, completed: 1, phase: "starting" }));
+  assert.ok(ui.getByLabelText("Message Copilot"));
+  fireEvent.click(ui.getByRole("button", { name: "Stop queue" }));
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/queue" && entry.method === "DELETE")));
+  await act(() => FakeEventSource.current.queue({ ...queue, status: "failed", error: "Agent failed" }));
+  assert.match(ui.getByRole("alert").textContent ?? "", /Agent failed/);
 });
 
 test("renders agent markdown safely and exposes tool details", async () => {

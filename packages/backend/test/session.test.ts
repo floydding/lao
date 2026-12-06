@@ -38,6 +38,8 @@ test("streams, reconnects, changes config, and rejects concurrent prompts", asyn
     await session.cancel();
     await prompt;
     assert.equal(session.snapshot().promptPending, false);
+    await session.prompt("hello");
+    assert.deepEqual(session.snapshot().contextUsage, { used: 12345, size: 128000 });
   } finally {
     await session.stop();
   }

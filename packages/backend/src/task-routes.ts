@@ -36,19 +36,24 @@ async function body(request: Request): Promise<Record<string, unknown>> {
   return value;
 }
 
-export function taskRoutes(store: TaskStore): Hono {
+export function taskRoutes(store: TaskStore, isLocked: (directory: string) => boolean = () => false): Hono {
   const app = new Hono();
+  function requireUnlocked(directory: string): void {
+    if (isLocked(directory)) throw new TaskError("Tasks are locked while the queue is running", 409);
+  }
 
   app.get("/", async (c) => c.json(store.list(await canonicalDirectory(c.req.query("directory")))));
   app.post("/", async (c) => {
     const data = await body(c.req.raw);
     const directory = await canonicalDirectory(data.directory);
+    requireUnlocked(directory);
     return c.json(store.create(directory, text(data.name, "name"), text(data.prompt, "prompt"),
       "status" in data ? status(data.status) : undefined), 201);
   });
   app.put("/order", async (c) => {
     const data = await body(c.req.raw);
     const directory = await canonicalDirectory(data.directory);
+    requireUnlocked(directory);
     if (!Array.isArray(data.ids)) throw new TaskError("ids must be an array", 400);
     return c.json(store.reorder(directory, data.ids.map(id)));
   });
@@ -56,6 +61,7 @@ export function taskRoutes(store: TaskStore): Hono {
   app.patch("/:id", async (c) => {
     const taskId = id(c.req.param("id"));
     const data = await body(c.req.raw);
+    requireUnlocked(store.get(taskId).directory);
     if (Object.keys(data).some((key) => key !== "name" && key !== "prompt" && key !== "status") ||
         (!("name" in data) && !("prompt" in data) && !("status" in data))) {
       throw new TaskError("Provide name, prompt, and/or status only", 400);
@@ -67,7 +73,9 @@ export function taskRoutes(store: TaskStore): Hono {
     return c.json(store.update(taskId, values));
   });
   app.delete("/:id", (c) => {
-    store.delete(id(c.req.param("id")));
+    const taskId = id(c.req.param("id"));
+    requireUnlocked(store.get(taskId).directory);
+    store.delete(taskId);
     return c.body(null, 204);
   });
 

@@ -9,7 +9,7 @@ type Connection = ReturnType<typeof createDb>;
 export type TaskStatus = typeof tasks.$inferSelect.status;
 
 export class TaskError extends Error {
-  constructor(message: string, readonly status: 400 | 404 | 503) {
+  constructor(message: string, readonly status: 400 | 404 | 409 | 503) {
     super(message);
   }
 }

@@ -2,31 +2,61 @@ import React, { useEffect, useRef, useState, type FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import { FolderOpen, MessageSquare, ListTodo, Square, Send } from "lucide-react";
 import type { SessionState } from "../../backend/src/session";
+import type { QueueState } from "../../backend/src/queue";
 import { TaskPanel } from "./TaskPanel";
 import { request } from "./api";
 
 type Directory = { path: string; parent: string; directories: Array<{ name: string; path: string }> };
 type FormValue = string | number | boolean | string[];
+const workspaceStorageKey = "lao.workspace";
+
+function readWorkspace(): { path: string | null; error: string } {
+  try {
+    return { path: window.localStorage.getItem(workspaceStorageKey) || null, error: "" };
+  } catch (error) {
+    console.error("Could not read saved workspace:", error);
+    return { path: null, error: "Could not restore the workspace from browser storage." };
+  }
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function App() {
+  const [savedWorkspace] = useState(readWorkspace);
+  const [storageError, setStorageError] = useState(savedWorkspace.error);
   const [state, setState] = useState<SessionState | null>(null);
+  const [queue, setQueue] = useState<QueueState | null>(null);
   const [connected, setConnected] = useState(false);
   const [directory, setDirectory] = useState<Directory | null>(null);
   const [error, setError] = useState("");
+  const [browseError, setBrowseError] = useState("");
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
-  const [workspace, setWorkspace] = useState<string | null>(null);
-  const [browsing, setBrowsing] = useState(true);
+  const [workspace, setWorkspace] = useState<string | null>(savedWorkspace.path);
+  const [browsing, setBrowsing] = useState(!savedWorkspace.path);
   const [view, setView] = useState<"conversation" | "tasks">("conversation");
   const conversationRef = useRef<HTMLElement>(null);
+  const browserRef = useRef<HTMLDialogElement>(null);
+  const failedBrowsePath = useRef<string | undefined>(undefined);
   const followConversation = useRef(true);
+  const previousQueue = useRef<QueueState | null>(null);
   const active = state && state.status !== "idle" && state.status !== "failed";
-  const selectedWorkspace = active ? state.cwd : workspace;
-  const showBrowser = !active && browsing;
+  const queueActive = queue?.status === "running" || queue?.status === "stopping";
+  const selectedWorkspace = queueActive ? queue.directory : active ? state.cwd : workspace;
+  const showBrowser = !queueActive && !active && browsing;
+
+  useEffect(() => {
+    if (!workspace) return;
+    try {
+      window.localStorage.setItem(workspaceStorageKey, workspace);
+      setStorageError("");
+    } catch (error) {
+      console.error("Could not save workspace:", error);
+      setStorageError("Could not save the workspace to browser storage.");
+    }
+  }, [workspace]);
 
   useEffect(() => {
     const stream = new EventSource("/api/events");
@@ -40,6 +70,20 @@ export function App() {
         setBrowsing(false);
       }
     });
+    stream.addEventListener("queue", (event: MessageEvent<string>) => {
+      const next = JSON.parse(event.data) as QueueState;
+      const previous = previousQueue.current;
+      previousQueue.current = next;
+      setQueue(next);
+      if (next.status === "running" &&
+          (previous?.status !== "running" || next.completed > previous.completed)) {
+        setView("conversation");
+      }
+      if ((next.status === "running" || next.status === "stopping") && next.directory) {
+        setWorkspace(next.directory);
+        setBrowsing(false);
+      }
+    });
     void browse();
     return () => stream.close();
   }, []);
@@ -49,13 +93,22 @@ export function App() {
     if (element && followConversation.current) element.scrollTop = element.scrollHeight;
   }, [state?.transcript, state?.interactions, view]);
 
+  useEffect(() => {
+    if (!showBrowser) return;
+    const dialog = browserRef.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [showBrowser]);
+
   async function browse(path?: string) {
     try {
       const query = path ? `?path=${encodeURIComponent(path)}` : "";
       setDirectory(await request<Directory>(`/api/directories${query}`));
-      setError("");
+      setBrowseError("");
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      failedBrowsePath.current = path;
+      setBrowseError(reason instanceof Error ? reason.message : String(reason));
     }
   }
 
@@ -87,7 +140,7 @@ export function App() {
           <FolderOpen size={17} aria-hidden="true" />
           <div><strong>{selectedWorkspace?.split("/").filter(Boolean).at(-1) || (selectedWorkspace ? "/" : "Choose a workspace")}</strong><small className="path">{selectedWorkspace || "Select a local directory"}</small></div>
         </div>
-        {!active && <button className="secondary full" onClick={() => setBrowsing(true)}>Browse directories</button>}
+        {!active && !queueActive && <button className="secondary full" onClick={() => setBrowsing(true)}>Browse directories</button>}
         <div className="sidebar-label nav-label">WORKSPACE VIEWS</div>
         <nav aria-label="Workspace views">
           <button className={view === "conversation" ? "nav-item selected" : "nav-item"} onClick={() => setView("conversation")}><MessageSquare size={17} /> Session {Boolean(state?.interactions.length) && <span className="pending-indicator">Needs attention</span>}</button>
@@ -97,37 +150,32 @@ export function App() {
       </aside>
       <div className="main-area">
         <header className="topbar"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>{view === "conversation" ? "Session" : "Tasks"}</h2></div>
-          {state?.status === "ready" && <button className="secondary" disabled={busy} onClick={() => {
+          {!queueActive && state?.status === "ready" && <button className="secondary" disabled={busy} onClick={() => {
             if (window.confirm("Stop the session? Its conversation will not be restored.")) void action("/api/session", "DELETE");
           }}><Square size={14} /> Stop session</button>}
         </header>
         {(error || state?.error) && <p role="alert" className="error">{error || state?.error}</p>}
-        {showBrowser && <section className="browser">
-          <div className="section-heading"><div><span className="eyebrow">GET STARTED</span><h3>Choose a workspace</h3><p>Select the local directory where you want to work.</p></div>{workspace && <button className="text-button" onClick={() => setBrowsing(false)}>Close</button>}</div>
-          <p className="notice">Copilot runs with your account and permissions. A workspace is not a sandbox.</p>
-          {directory && <>
-            <div className="directory-path"><FolderOpen size={16} /><span className="path">{directory.path}</span><button className="text-button" onClick={() => void browse(directory.parent)} disabled={directory.path === directory.parent}>Go up</button></div>
-            <ul className="directories">{directory.directories.map((entry) => <li key={entry.path}><button onClick={() => void browse(entry.path)}><FolderOpen size={16} />{entry.name}<span>›</span></button></li>)}</ul>
-            <div className="browser-actions"><button className="primary" onClick={() => { setWorkspace(directory.path); setBrowsing(false); }}>Use this workspace</button>
-              <button className="secondary" disabled={busy || !connected} onClick={() => {
-                setWorkspace(directory.path); setBrowsing(false); void action("/api/session", "POST", { cwd: directory.path });
-              }}>Start session here</button></div>
-          </>}
+        {storageError && <p role="alert" className="error">{storageError}</p>}
+        {queue?.status === "failed" && <p role="alert" className="error">Queue stopped: {queue.error}. Reopen the task to retry it.</p>}
+        {queueActive && <section className="queue-bar" aria-label="Task queue">
+          <div role="status"><strong>{queue.current?.name ?? "Preparing queue"}</strong> · {queue.completed} of {queue.total} complete · {queue.phase ?? queue.status}</div>
+          <div className="actions"><button className="primary" disabled={busy || !connected || queue.phase !== "waiting" || state?.status !== "ready" || state.promptPending || state.interactions.length > 0} onClick={() => void action("/api/queue/complete")}>Complete task</button>
+            <button className="secondary" disabled={busy || !connected || queue.status !== "running"} onClick={() => void action("/api/queue", "DELETE")}>Stop queue</button></div>
         </section>}
-        {!showBrowser && view === "tasks" && (selectedWorkspace ? <TaskPanel key={selectedWorkspace} directory={selectedWorkspace} copyPrompt={(text) => {
+        {view === "tasks" && (selectedWorkspace ? <TaskPanel key={selectedWorkspace} directory={selectedWorkspace} queueActive={queueActive} connected={connected} queueRevision={queue?.revision ?? 0} startQueue={() => { void action("/api/queue", "POST", { directory: selectedWorkspace }); }} copyPrompt={(text) => {
           if (prompt.trim() && !window.confirm("Replace your current draft with this task prompt?")) return;
           setPrompt(text); setView("conversation");
         }} /> : <div className="empty"><h3>Select a workspace first</h3><p>Tasks are stored per local directory.</p><button className="primary" onClick={() => setBrowsing(true)}>Choose a workspace</button></div>)}
-        {!showBrowser && view === "conversation" && <>
+        {view === "conversation" && <>
           {state?.status === "starting" || state?.status === "stopping" ? (
-            <div className="empty"><p role="status">{state.status === "starting" ? `Starting Copilot in ${state.cwd}…` : "Stopping session…"}</p>{state.status === "starting" && <button className="secondary" onClick={() => void action("/api/session", "DELETE")}>Stop</button>}</div>
+            <div className="empty"><p role="status">{state.status === "starting" ? `Starting Copilot in ${state.cwd}…` : "Stopping session…"}</p>{state.status === "starting" && !queueActive && <button className="secondary" onClick={() => void action("/api/session", "DELETE")}>Stop</button>}</div>
           ) : state?.status !== "ready" ? (
             <div className="empty"><div className="empty-icon"><MessageSquare size={22} /></div><h3>Ready when you are</h3><p>Start a session to work with Copilot in your local workspace.</p>
-              <button className="primary" disabled={!selectedWorkspace || busy || !connected} onClick={() => {
+              <button className="primary" disabled={!selectedWorkspace || busy || !connected || queueActive} onClick={() => {
                 if (selectedWorkspace) void action("/api/session", "POST", { cwd: selectedWorkspace });
               }}>Start session</button></div>
           ) : <div className="session">
-            <ConfigControls state={state} disabled={busy || !connected} change={(id, value) => void action("/api/config", "POST", { id, value })} />
+            <ConfigControls state={state} disabled={busy || !connected || (queueActive && queue.phase === "starting")} change={(id, value) => void action("/api/config", "POST", { id, value })} />
             <section ref={conversationRef} onScroll={(event) => {
               const element = event.currentTarget;
               followConversation.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
@@ -149,15 +197,28 @@ export function App() {
             </section>
             <form className="composer" onSubmit={(event) => void sendPrompt(event)}>
               <label htmlFor="prompt">Message Copilot</label>
-              <textarea id="prompt" placeholder="Ask Copilot to work on something…" value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={busy || !connected || state.promptPending} rows={3} />
+              <textarea id="prompt" placeholder="Ask Copilot to work on something…" value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={busy || !connected || state.promptPending || (queueActive && queue.phase !== "waiting")} rows={3} />
               <div className="composer-footer"><span role="status">{state.promptPending ? `Working${state.foreground ? `: ${state.foreground}` : "…"}` : "Ready"}</span><div className="actions">
-                {state.promptPending && <button className="secondary" type="button" disabled={busy || !connected} onClick={() => void action("/api/cancel")}>Cancel prompt</button>}
-                <button className="primary" type="submit" disabled={busy || !connected || state.promptPending || !prompt.trim()}><Send size={15} /> Send</button>
+                {state.promptPending && !queueActive && <button className="secondary" type="button" disabled={busy || !connected} onClick={() => void action("/api/cancel")}>Cancel prompt</button>}
+                <button className="primary" type="submit" disabled={busy || !connected || state.promptPending || !prompt.trim() || (queueActive && queue.phase !== "waiting")}><Send size={15} /> Send</button>
               </div></div>
             </form>
           </div>}
         </>}
       </div>
+      {showBrowser && <dialog ref={browserRef} className="modal browser" aria-labelledby="browser-title" onCancel={(event) => { event.preventDefault(); setBrowsing(false); }}>
+        <div className="section-heading"><div><span className="eyebrow">GET STARTED</span><h3 id="browser-title">Choose a workspace</h3><p>Select the local directory where you want to work.</p></div><button className="text-button" onClick={() => setBrowsing(false)}>Close</button></div>
+        <p className="notice">Copilot runs with your account and permissions. A workspace is not a sandbox.</p>
+        {browseError && <div role="alert" className="error">{browseError} <button className="text-button" onClick={() => void browse(failedBrowsePath.current)}>Retry</button></div>}
+        {directory && <>
+          <div className="directory-path"><FolderOpen size={16} /><span className="path">{directory.path}</span><button className="text-button" onClick={() => void browse(directory.parent)} disabled={directory.path === directory.parent}>Go up</button></div>
+          <ul className="directories">{directory.directories.map((entry) => <li key={entry.path}><button onClick={() => void browse(entry.path)}><FolderOpen size={16} />{entry.name}<span>›</span></button></li>)}</ul>
+          <div className="browser-actions"><button className="primary" onClick={() => { setWorkspace(directory.path); setBrowsing(false); }}>Use this workspace</button>
+            <button className="secondary" disabled={busy || !connected} onClick={() => {
+              setWorkspace(directory.path); setBrowsing(false); void action("/api/session", "POST", { cwd: directory.path });
+            }}>Start session here</button></div>
+        </>}
+      </dialog>}
     </main>
   );
 }
@@ -181,7 +242,12 @@ function ConfigControls({ state, disabled, change }: { state: SessionState; disa
   const options = state.configOptions.filter((option) => option.type === "select" && (option.category === "model" || option.category === "mode"));
   const legacyMode = !options.some((option) => option.category === "mode") ? state.modes : null;
   const permissions = state.configOptions.find((option) => option.type === "select" && option.category === "permissions");
+  const model = state.configOptions.find((option) => option.type === "select" && option.category === "model");
+  const selectedModel = model?.type === "select"
+    ? model.options.flatMap((entry) => "options" in entry ? entry.options : [entry]).find((entry) => entry.value === model.currentValue)?.name ?? model.currentValue
+    : null;
   return <section className="config">
+    {selectedModel && <span className="session-model">Model selected: {selectedModel}</span>}
     {options.map((option) => {
       if (option.type !== "select") return null;
       const values = option.options.flatMap((entry) => "options" in entry ? entry.options : [entry]);
@@ -206,6 +272,11 @@ function ConfigControls({ state, disabled, change }: { state: SessionState; disa
     {!options.some((option) => option.category === "model") && <span>Model selection unavailable</span>}
     {!options.some((option) => option.category === "mode") && !legacyMode && <span>Mode selection unavailable</span>}
     {permissions?.type === "select" && <span>CLI permissions: {permissions.options.flatMap((entry) => "options" in entry ? entry.options : [entry]).find((entry) => entry.value === permissions.currentValue)?.name ?? permissions.currentValue}</span>}
+    {state.contextUsage && state.contextUsage.size > 0 && <div className="context-usage">
+      <label htmlFor="context-usage">Context</label>
+      <progress id="context-usage" value={state.contextUsage.used} max={state.contextUsage.size} aria-label="Context window usage" />
+      <span>{new Intl.NumberFormat().format(state.contextUsage.used)} / {new Intl.NumberFormat().format(state.contextUsage.size)} tokens</span>
+    </div>}
   </section>;
 }
 

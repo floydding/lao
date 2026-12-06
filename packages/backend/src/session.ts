@@ -31,6 +31,7 @@ export type SessionState = {
   transcript: Array<{ kind: "user" | "agent" | "tool"; text: string; toolCallId?: string }>;
   interactions: Interaction[];
   configOptions: acp.SessionConfigOption[];
+  contextUsage: { used: number; size: number } | null;
   modes: acp.SessionModeState | null;
 };
 
@@ -45,6 +46,7 @@ const initialState = (): SessionState => ({
   transcript: [],
   interactions: [],
   configOptions: [],
+  contextUsage: null,
   modes: null,
 });
 
@@ -201,13 +203,15 @@ export class SessionManager {
       else this.state.transcript.push({ kind: "tool", text, toolCallId: update.toolCallId });
     } else if (update.sessionUpdate === "config_option_update") {
       this.state.configOptions = update.configOptions;
+    } else if (update.sessionUpdate === "usage_update") {
+      this.state.contextUsage = { used: update.used, size: update.size };
     } else if (update.sessionUpdate === "current_mode_update" && this.state.modes) {
       this.state.modes.currentModeId = update.currentModeId;
     }
     this.publish();
   }
 
-  async prompt(text: string): Promise<void> {
+  async prompt(text: string): Promise<"completed" | "cancelled" | "failed"> {
     const { connection, sessionId } = this.requireSession();
     if (this.state.promptPending) throw new Error("A prompt is already running");
     if (!text.trim()) throw new Error("Prompt cannot be empty");
@@ -216,11 +220,16 @@ export class SessionManager {
     this.state.error = null;
     this.state.transcript.push({ kind: "user", text });
     this.publish();
+    let outcome: "completed" | "cancelled" | "failed" = "failed";
     try {
       const result = await connection.agent.request(acp.methods.agent.session.prompt, {
         sessionId, prompt: [{ type: "text", text }],
       });
-      if (generation === this.generation) this.state.foreground = result.stopReason;
+      if (generation === this.generation) {
+        this.state.foreground = result.stopReason;
+        outcome = result.stopReason === "end_turn" ? "completed" : result.stopReason === "cancelled" ? "cancelled" : "failed";
+        if (outcome === "failed") this.state.error = `Prompt ended: ${result.stopReason}`;
+      }
     } catch (error) {
       if (generation === this.generation && this.state.status !== "failed") {
         this.state.error = `Prompt failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -232,6 +241,7 @@ export class SessionManager {
         this.publish();
       }
     }
+    return outcome;
   }
 
   async cancel(): Promise<void> {
@@ -244,14 +254,17 @@ export class SessionManager {
 
   async setConfig(id: string, value: string): Promise<void> {
     const { connection, sessionId } = this.requireSession();
+    const generation = this.generation;
     const option = this.state.configOptions.find((entry) => entry.id === id);
     if (option?.type === "select" && (option.category === "model" || option.category === "mode")) {
       const values = option.options.flatMap((entry) => "options" in entry ? entry.options : [entry]);
       if (!values.some((entry) => entry.value === value)) throw new Error("Invalid configuration value");
       const response = await connection.agent.request(acp.methods.agent.session.setConfigOption, { sessionId, configId: id, value });
+      if (generation !== this.generation) return;
       this.state.configOptions = response.configOptions;
     } else if (id === "legacy-mode" && this.state.modes?.availableModes.some((mode) => mode.id === value)) {
       await connection.agent.request(acp.methods.agent.session.setMode, { sessionId, modeId: value });
+      if (generation !== this.generation) return;
       this.state.modes.currentModeId = value;
     } else {
       throw new Error("Configuration option is unavailable");

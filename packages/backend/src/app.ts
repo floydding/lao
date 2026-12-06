@@ -8,10 +8,11 @@ import { streamSSE } from "hono/streaming";
 import { SessionManager } from "./session.js";
 import { taskRoutes } from "./task-routes.js";
 import { TaskError, TaskStore } from "./tasks.js";
+import { TaskQueue } from "./queue.js";
 
 const frontend = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
 
-export function createApp(manager: SessionManager, port: number, taskStore = new TaskStore()): Hono {
+export function createApp(manager: SessionManager, port: number, taskStore = new TaskStore(), queue = new TaskQueue(manager, taskStore)): Hono {
   const app = new Hono();
   const allowedHosts = new Set([`127.0.0.1:${port}`, "127.0.0.1:5173"]);
 
@@ -32,11 +33,12 @@ export function createApp(manager: SessionManager, port: number, taskStore = new
   app.onError((error, c) => {
     console.error("Request failed:", error);
     if (error instanceof TaskError) return c.json({ error: error.message }, error.status);
+    const cause = error.cause instanceof Error ? error.cause : error;
+    if ((c.req.path.startsWith("/api/tasks") || c.req.path.startsWith("/api/queue")) &&
+        cause.message.includes("no such table: tasks")) {
+      return c.json({ error: "Task database is not migrated; run db:migrate" }, 503);
+    }
     if (c.req.path.startsWith("/api/tasks")) {
-      const cause = error.cause instanceof Error ? error.cause : error;
-      if (cause.message.includes("no such table: tasks")) {
-        return c.json({ error: "Task database is not migrated; run db:migrate" }, 503);
-      }
       return c.json({ error: "Task database request failed" }, 500);
     }
     return c.json({ error: error.message }, 400);
@@ -56,27 +58,50 @@ export function createApp(manager: SessionManager, port: number, taskStore = new
 
   app.get("/api/events", (c) => streamSSE(c, async (stream) => {
     let unsubscribe = () => {};
+    let unsubscribeQueue = () => {};
     let resolveClosed: () => void = () => {};
     const closed = new Promise<void>((resolve) => { resolveClosed = resolve; });
     let writes = Promise.resolve();
-    stream.onAbort(() => { unsubscribe(); resolveClosed(); });
+    stream.onAbort(() => { unsubscribe(); unsubscribeQueue(); resolveClosed(); });
     unsubscribe = manager.subscribe((state) => {
       writes = writes.then(() => stream.writeSSE({ event: "state", data: JSON.stringify(state), id: String(state.revision) }))
-        .catch(() => { unsubscribe(); resolveClosed(); });
+        .catch(() => { unsubscribe(); unsubscribeQueue(); resolveClosed(); });
+    });
+    unsubscribeQueue = queue.subscribe((state) => {
+      writes = writes.then(() => stream.writeSSE({ event: "queue", data: JSON.stringify(state) }))
+        .catch(() => { unsubscribe(); unsubscribeQueue(); resolveClosed(); });
     });
     await closed;
     unsubscribe();
+    unsubscribeQueue();
   }));
 
   app.get("/api/state", (c) => c.json(manager.snapshot()));
-  app.route("/api/tasks", taskRoutes(taskStore));
+  app.get("/api/queue", (c) => c.json(queue.snapshot()));
+  app.post("/api/queue", async (c) => {
+    const body: unknown = await c.req.json();
+    if (!isRecord(body)) throw new TaskError("A directory is required", 400);
+    await queue.start(body.directory);
+    return c.json(queue.snapshot(), 202);
+  });
+  app.post("/api/queue/complete", (c) => {
+    queue.complete();
+    return c.json(queue.snapshot());
+  });
+  app.delete("/api/queue", async (c) => {
+    await queue.stop();
+    return c.json(queue.snapshot());
+  });
+  app.route("/api/tasks", taskRoutes(taskStore, (directory) => queue.isLocked(directory)));
   app.post("/api/session", async (c) => {
     const body: unknown = await c.req.json();
     if (!isRecord(body) || typeof body.cwd !== "string") throw new Error("A directory is required");
+    if (queue.isActive()) throw new TaskError("A task queue is running", 409);
     await manager.start(body.cwd);
     return c.json(manager.snapshot(), 201);
   });
   app.delete("/api/session", async (c) => {
+    if (queue.isActive()) throw new TaskError("Stop the task queue instead", 409);
     await manager.stop();
     return c.json({ ok: true });
   });
@@ -85,17 +110,23 @@ export function createApp(manager: SessionManager, port: number, taskStore = new
     if (!isRecord(body) || typeof body.text !== "string" || !body.text.trim()) throw new Error("Prompt cannot be empty");
     const state = manager.snapshot();
     if (state.status !== "ready" || state.promptPending) throw new Error("Session is not ready for a prompt");
-    void manager.prompt(body.text).catch((error: unknown) => console.error("Prompt failed:", error));
+    if (queue.isActive() && queue.snapshot().phase !== "waiting") throw new TaskError("Task session is not ready for another prompt", 409);
+    const prompt = manager.prompt(body.text);
+    if (queue.isActive()) queue.observePrompt(prompt);
+    else void prompt.catch((error: unknown) => console.error("Prompt failed:", error));
     return c.json({ ok: true }, 202);
   });
   app.post("/api/cancel", async (c) => {
+    if (queue.isActive()) throw new TaskError("Stop the task queue instead", 409);
     await manager.cancel();
     return c.json({ ok: true });
   });
   app.post("/api/config", async (c) => {
+    if (queue.isActive() && queue.snapshot().phase === "starting") throw new TaskError("Task session is starting", 409);
     const body: unknown = await c.req.json();
     if (!isRecord(body) || typeof body.id !== "string" || typeof body.value !== "string") throw new Error("Invalid configuration");
-    await manager.setConfig(body.id, body.value);
+    if (queue.isActive()) await queue.configure(body.id, body.value);
+    else await manager.setConfig(body.id, body.value);
     return c.json({ ok: true });
   });
   app.post("/api/interaction", async (c) => {

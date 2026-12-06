@@ -16,9 +16,15 @@ pnpm install
 pnpm dev
 ```
 
-Open http://127.0.0.1:5173, select a directory on the host, and start a session. The dev frontend proxies API requests to the backend at http://127.0.0.1:3000. Both services listen on loopback only.
+Open http://127.0.0.1:5173, select a directory on the host in the workspace browser modal, and start a session. The dev frontend proxies API requests to the backend at http://127.0.0.1:3000. Both services listen on loopback only.
 
-Choose **Use this workspace** to manage tasks before starting a session. In Tasks, create, edit, delete, reorder, and manually update task statuses. Copy a task prompt into the session composer to review or edit it; copying does not send it. Task execution and queue sessions are not implemented.
+Choose **Use this workspace** to manage tasks before starting a session. In Tasks, create and edit tasks in a modal, delete or reorder them, and manually update task statuses. Done tasks are hidden from the list but remain stored and accessible through the API. Copy a task prompt into the session composer to review or edit it; copying does not send it.
+
+The selected workspace path is saved in browser local storage and restored on reload. An active session or queue takes precedence over the saved selection.
+
+Select **Start queue** in Tasks to run the workspace's open tasks in their saved order. Starting immediately switches to Session and stops and replaces any current session. Each task starts a fresh session with the Auto model and Plan mode, then sends its prompt. Interact with Copilot in Session to review and approve the plan, answer questions, and complete the work. Once satisfied, use **Complete task** while the session is idle; Lao marks it done and immediately starts the next task in a new session. The final session remains open. CLI permissions still require your attention; Lao does not automatically approve them.
+
+The queue locks task editing in that workspace while running. **Stop queue** cancels the current task and closes its session; failures also stop the queue. An interrupted or failed task remains in progress: change its status back to open to retry it. Queue progress survives browser reloads but not a backend restart; no queue resumes automatically. In-progress and done tasks are skipped when starting a queue.
 
 For a built app, run `pnpm build` and `pnpm --filter @lao/backend start`, then open http://127.0.0.1:3000. Run `pnpm typecheck` to check both packages and `pnpm -r test` to run their tests. To run one package's scripts, use `pnpm --filter @lao/frontend <script>` or `pnpm --filter @lao/backend <script>`.
 
@@ -50,6 +56,10 @@ Tasks belong to an existing absolute directory, resolved to its real path. Each 
 | `PUT /api/tasks/order` | `{"directory":"/absolute/path","ids":["task-id-1","task-id-2"]}` | Reordered tasks |
 
 Reordering requires every task ID in that directory exactly once; invalid lists leave the order unchanged. Missing tasks return 404 and invalid inputs return 400. JSON mutations require a same-origin `Origin` header and `Content-Type: application/json`. If a directory is removed, its tasks can still be accessed by ID, but directory-based requests require it to exist.
+
+## Queue API
+
+`POST /api/queue` with `{"directory":"/absolute/path"}` starts the queue and returns 202. `GET /api/queue` returns its current state, also delivered as `queue` events on `/api/events`. `POST /api/queue/complete` marks the current task done when its session is idle; `DELETE /api/queue` stops the queue and closes the session. A running queue rejects conflicting session operations and task mutations in its workspace with 409. Queue mutations use the same origin and JSON protections as other API mutations.
 
 ## Troubleshooting
 

@@ -3,6 +3,7 @@ import { serve } from "@hono/node-server";
 import { createApp } from "./app.js";
 import { SessionManager } from "./session.js";
 import { TaskStore } from "./tasks.js";
+import { TaskQueue } from "./queue.js";
 
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -11,14 +12,15 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 
 const manager = new SessionManager();
 const tasks = new TaskStore();
-const app = createApp(manager, port, tasks);
+const queue = new TaskQueue(manager, tasks);
+const app = createApp(manager, port, tasks, queue);
 const server = serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
   console.log(`Lao listening on http://127.0.0.1:${info.port}`);
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
-    void manager.stop().finally(() => {
+    void (queue.isActive() ? queue.stop() : manager.stop()).finally(() => {
       server.close();
       if ("closeAllConnections" in server) server.closeAllConnections();
       tasks.close();

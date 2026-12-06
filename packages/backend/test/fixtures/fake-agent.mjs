@@ -4,6 +4,8 @@ const send = (message) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0
 const result = (id, value) => send({ id, result: value });
 const notify = (method, params) => send({ method, params });
 const scenario = process.argv[2];
+const planId = scenario === "acp-mode" || scenario === "legacy-acp-mode"
+  ? "https://agentclientprotocol.com/protocol/session-modes#plan" : "plan";
 const configOptions = [{
   type: "select", id: "model", name: "Model", category: "model",
   currentValue: scenario === "already-auto" ? "auto" : "one",
@@ -12,6 +14,12 @@ const configOptions = [{
     ...(scenario === "no-auto" ? [] : [{ group: "Automatic", name: "Automatic", options: [{ value: "auto", name: "Auto" }] }]),
   ],
 }];
+if (scenario !== "legacy-mode" && scenario !== "legacy-acp-mode") {
+  configOptions.push({
+    type: "select", id: "mode", name: "Mode", category: "mode", currentValue: "ask",
+    options: [{ value: "ask", name: "Ask" }, ...(scenario === "no-plan" ? [] : [{ value: planId, name: "Plan" }])],
+  });
+}
 let promptId;
 let requestId = 100;
 let pending;
@@ -21,14 +29,18 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (message.method === "initialize") {
     result(message.id, { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { close: {} } } });
   } else if (message.method === "session/new") {
-    result(message.id, { sessionId: "test-session", configOptions });
+    result(message.id, { sessionId: "test-session", configOptions,
+      ...(scenario === "legacy-mode" || scenario === "legacy-acp-mode" ? { modes: { currentModeId: "ask", availableModes: [{ id: "ask", name: "Ask" }, { id: planId, name: "Plan" }] } } : {}) });
   } else if (message.method === "session/set_config_option") {
     if (message.params.value === "auto" && (scenario === "reject-auto" || scenario === "already-auto")) {
       send({ id: message.id, error: { code: -32602, message: "Auto model rejected" } });
       return;
     }
-    configOptions[0].currentValue = message.params.value;
+    const option = configOptions.find((entry) => entry.id === message.params.configId);
+    if (option) option.currentValue = message.params.value;
     result(message.id, { configOptions });
+  } else if (message.method === "session/set_mode") {
+    result(message.id, {});
   } else if (message.method === "session/prompt") {
     promptId = message.id;
     const text = message.params.prompt[0].text;
@@ -52,6 +64,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         sessionId: "test-session", mode: "form", message: "Choose",
         requestedSchema: { type: "object", properties: { answer: { type: "string", enum: ["yes", "no"] } }, required: ["answer"] },
       } });
+    } else if (text === "prompt-error") {
+      send({ id: promptId, error: { code: -32603, message: "Prompt failed" } });
+      promptId = undefined;
+    } else if (text === "limit") {
+      result(promptId, { stopReason: "max_tokens" });
+      promptId = undefined;
     } else if (text === "crash") {
       process.exit(1);
     } else if (text !== "wait") {
@@ -71,6 +89,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 });
 
 function finish() {
+  notify("session/update", { sessionId: "test-session", update: { sessionUpdate: "usage_update", used: 12345, size: 128000 } });
   notify("session/update", { sessionId: "test-session", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "world" } } });
   result(promptId, { stopReason: "end_turn" });
   promptId = undefined;
