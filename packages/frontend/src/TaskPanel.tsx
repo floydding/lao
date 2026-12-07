@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowDown, ArrowUp, ListTodo, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import ReactMarkdown from "react-markdown";
 import { request } from "./api";
+import { TaskPromptEditor } from "./TaskPromptEditor";
 
 type Task = { id: string; directory: string; name: string; prompt: string; order: number; status: "open" | "in-progress" | "done" };
 
-export function TaskPanel({ directory, copyPrompt, queueActive, connected, queueRevision, startQueue, runTask, actionBusy }: {
-  directory: string; copyPrompt: (text: string) => void; queueActive: boolean;
+export function TaskPanel({ directory, queueActive, connected, queueRevision, startQueue, runTask, actionBusy }: {
+  directory: string; queueActive: boolean;
   connected: boolean; queueRevision: number; startQueue: () => void;
   runTask: (taskId: string) => void; actionBusy: boolean;
 }) {
@@ -16,6 +18,7 @@ export function TaskPanel({ directory, copyPrompt, queueActive, connected, queue
   const [editing, setEditing] = useState<Task | "new" | null>(null);
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
+  const [promptHasText, setPromptHasText] = useState(false);
   const [status, setStatus] = useState<Task["status"]>("open");
   const [reload, setReload] = useState(0);
   const formRef = useRef<HTMLDialogElement>(null);
@@ -44,6 +47,7 @@ export function TaskPanel({ directory, copyPrompt, queueActive, connected, queue
     setEditing(task);
     setName(task === "new" ? "" : task.name);
     setPrompt(task === "new" ? "" : task.prompt);
+    setPromptHasText(task !== "new" && Boolean(task.prompt.trim()));
     setStatus(task === "new" ? "open" : task.status);
   }
 
@@ -93,16 +97,15 @@ export function TaskPanel({ directory, copyPrompt, queueActive, connected, queue
         <h3 id="task-form-title">{editing === "new" ? "New task" : "Edit task"}</h3>
         {error && <div role="alert" className="error">{error}</div>}
         <label>Name<input required value={name} onChange={(event) => setName(event.target.value)} /></label>
-        <label>Prompt<textarea required rows={4} value={prompt} onChange={(event) => setPrompt(event.target.value)} /></label>
+        <TaskPromptEditor initialPrompt={editing === "new" ? "" : editing.prompt} onChange={(value, hasText) => { setPrompt(value); setPromptHasText(hasText); }} />
         {editing !== "new" && <label>Status<select value={status} onChange={(event) => setStatus(event.target.value as Task["status"])}><option value="open">Open</option><option value="in-progress">In progress</option><option value="done">Done</option></select></label>}
-        <div className="actions"><button type="button" className="secondary" disabled={busy} onClick={() => setEditing(null)}>Cancel</button><button className="primary" disabled={busy || queueActive || !name.trim() || !prompt.trim()}>Save task</button></div>
+        <div className="actions"><button type="button" className="secondary" disabled={busy} onClick={() => setEditing(null)}>Cancel</button><button className="primary" disabled={busy || queueActive || !name.trim() || !promptHasText}>Save task</button></div>
       </form>
     </dialog>}
     {loading ? <p role="status" className="muted">Loading tasks…</p> : !error && visibleTasks.length === 0 ? <div className="task-empty"><ListTodo size={22} /><h3>{tasks.length === 0 ? "No tasks yet" : "No active tasks"}</h3><p>{tasks.length === 0 ? "Add a task to keep your next steps in one place." : "Completed tasks are hidden."}</p></div> : <ol className="task-list">
       {visibleTasks.map((task, index) => <li className="task-row" key={task.id}>
         <div className="task-number">{String(index + 1).padStart(2, "0")}</div>
-        <div className="task-content"><div className="task-title"><strong>{task.name}</strong><span className={`task-status ${task.status}`}>{task.status === "in-progress" ? "In progress" : "Open"}</span></div><p>{task.prompt}</p>
-          <button className="text-button" disabled={busy || loading} onClick={() => copyPrompt(task.prompt)}>Copy prompt to session</button></div>
+        <div className="task-content"><div className="task-title"><strong>{task.name}</strong><span className={`task-status ${task.status}`}>{task.status === "in-progress" ? "In progress" : "Open"}</span></div><div className="markdown task-prompt-preview"><ReactMarkdown components={{ a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" /> }}>{task.prompt}</ReactMarkdown></div></div>
         <div className="task-actions">
           <button aria-label={`Run ${task.name}`} title="Run task" disabled={busy || actionBusy || loading || queueActive || !connected || task.status !== "open"} onClick={() => runTask(task.id)}><Play size={16} /></button>
           <button aria-label={`Move ${task.name} up`} title="Move up" disabled={busy || loading || queueActive || index === 0} onClick={() => move(index, -1)}><ArrowUp size={16} /></button>

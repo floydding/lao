@@ -1,10 +1,16 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { JSDOM } from "jsdom";
-const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://127.0.0.1:5173" });
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://127.0.0.1:6173" });
 Object.defineProperty(globalThis, "window", { value: dom.window });
 Object.defineProperty(globalThis, "document", { value: dom.window.document });
 Object.defineProperty(globalThis, "navigator", { value: dom.window.navigator });
+Object.defineProperty(globalThis, "HTMLAnchorElement", { value: dom.window.HTMLAnchorElement });
+Object.defineProperty(globalThis, "getComputedStyle", { value: dom.window.getComputedStyle.bind(dom.window) });
+Object.defineProperty(globalThis, "requestAnimationFrame", { value: (callback: FrameRequestCallback) => setTimeout(() => callback(Date.now()), 0) });
+dom.window.document.elementFromPoint = () => null;
+dom.window.Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+dom.window.Range.prototype.getBoundingClientRect = () => new dom.window.DOMRect();
 dom.window.confirm = () => true;
 dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
 dom.window.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
@@ -163,7 +169,7 @@ test("displays the plan and sends the selected action while preserving review fe
   assert.equal((ui.getByRole("button", { name: "Execute interactively" }) as HTMLButtonElement).disabled, true);
 });
 
-test("manages task ordering and copies a prompt without sending it", async () => {
+test("manages task ordering", async () => {
   let tasks = [
     { id: "one", directory: "/workspace", name: "First task", prompt: "Investigate the issue", order: 0, status: "open" },
     { id: "done", directory: "/workspace", name: "Completed task", prompt: "Finished", order: 1, status: "done" },
@@ -188,14 +194,7 @@ test("manages task ordering and copies a prompt without sending it", async () =>
   fireEvent.click(ui.getByRole("button", { name: "Move Second task up" }));
   await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/tasks/order" && entry.body === '{"directory":"/workspace","ids":["two","done","one"]}')));
   await waitFor(() => assert.equal(ui.getAllByRole("listitem")[0].textContent?.includes("Second task"), true));
-  fireEvent.click(ui.getAllByText("Copy prompt to session")[0]);
-  fireEvent.click(ui.getByRole("button", { name: "Start session" }));
-  await act(() => FakeEventSource.current.state({
-    status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null,
-    transcript: [], configOptions: [], modes: null, interactions: [],
-  }));
-  assert.equal((ui.getByLabelText("Message Copilot") as HTMLTextAreaElement).value, "Write tests");
-  assert.equal(requests.some((entry) => entry.url === "/api/prompt"), false);
+  assert.equal(ui.queryByRole("button", { name: "Copy prompt to session" }), null);
 });
 
 test("creates and deletes tasks and surfaces database errors", async () => {
@@ -220,7 +219,7 @@ test("creates and deletes tasks and surfaces database errors", async () => {
   assert.equal(ui.queryByRole("dialog"), null);
   fireEvent.click(ui.getByText("New task"));
   fireEvent.change(ui.getByLabelText("Name"), { target: { value: "Fix bug" } });
-  fireEvent.change(ui.getByLabelText("Prompt"), { target: { value: "Find the cause" } });
+  await userEvent.type(ui.getByRole("textbox", { name: "Prompt" }), "Find the cause");
   fireEvent.click(ui.getByText("Save task"));
   await ui.findByText("Fix bug");
   assert.ok(requests.some((entry) => entry.method === "POST" && entry.body === '{"directory":"/workspace","name":"Fix bug","prompt":"Find the cause","status":"open"}'));
@@ -229,7 +228,7 @@ test("creates and deletes tasks and surfaces database errors", async () => {
   await ui.findByText("No tasks yet");
   fireEvent.click(ui.getByText("New task"));
   fireEvent.change(ui.getByLabelText("Name"), { target: { value: "Fix bug" } });
-  fireEvent.change(ui.getByLabelText("Prompt"), { target: { value: "Find the cause" } });
+  await userEvent.type(ui.getByRole("textbox", { name: "Prompt" }), "Find the cause");
   fireEvent.click(ui.getByText("Save task"));
   await ui.findByText("Fix bug");
   fireEvent.click(ui.getByRole("button", { name: "Edit Fix bug" }));
@@ -244,11 +243,115 @@ test("creates and deletes tasks and surfaces database errors", async () => {
   fireEvent.click(ui.getByText("New task"));
   assert.equal(ui.queryByLabelText("Status"), null);
   fireEvent.change(ui.getByLabelText("Name"), { target: { value: "Retry" } });
-  fireEvent.change(ui.getByLabelText("Prompt"), { target: { value: "Try again" } });
+  await userEvent.type(ui.getByRole("textbox", { name: "Prompt" }), "Try again");
   fireEvent.click(ui.getByText("Save task"));
   await ui.findByRole("alert");
   assert.ok(ui.getByRole("dialog", { name: "New task" }).contains(ui.getByRole("alert")));
   assert.match(ui.getByRole("alert").textContent ?? "", /Task database is unavailable/);
+});
+
+test("formats a task prompt as Markdown and renders it", async () => {
+  let task: { id: string; directory: string; name: string; prompt: string; order: number; status: string } | undefined;
+  taskHandler = (_url, method, body) => {
+    if (method === "POST") task = { id: "one", order: 0, ...JSON.parse(body!) };
+    return new Response(JSON.stringify(task ? [task] : []), { status: 200 });
+  };
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  await act(() => FakeEventSource.current.onopen?.());
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
+  await ui.findByText("No tasks yet");
+  fireEvent.click(ui.getByText("New task"));
+  fireEvent.change(ui.getByLabelText("Name"), { target: { value: "Formatted task" } });
+  const editor = ui.getByRole("textbox", { name: "Prompt" });
+  await userEvent.type(editor, "   ");
+  assert.equal((ui.getByRole("button", { name: "Save task" }) as HTMLButtonElement).disabled, true);
+  fireEvent.click(ui.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(ui.getByText("New task"));
+  fireEvent.change(ui.getByLabelText("Name"), { target: { value: "Formatted task" } });
+  const richEditor = ui.getByRole("textbox", { name: "Prompt" });
+  await userEvent.type(richEditor, "Important work");
+  const selection = dom.window.getSelection()!;
+  const range = dom.window.document.createRange();
+  range.selectNodeContents(richEditor.querySelector("p")!);
+  selection.removeAllRanges();
+  selection.addRange(range);
+  fireEvent(dom.window.document, new dom.window.Event("selectionchange"));
+  fireEvent.click(ui.getByRole("button", { name: "Bold" }));
+  fireEvent.click(ui.getByRole("button", { name: "Heading 2" }));
+  assert.equal(ui.getByRole("button", { name: "Heading 2" }).getAttribute("aria-pressed"), "true");
+  fireEvent.click(ui.getByRole("button", { name: "Bulleted list" }));
+  assert.equal(ui.getByRole("button", { name: "Bulleted list" }).getAttribute("aria-pressed"), "true");
+  fireEvent.click(ui.getByRole("button", { name: "Undo" }));
+  assert.equal((ui.getByRole("button", { name: "Redo" }) as HTMLButtonElement).disabled, false);
+  fireEvent.click(ui.getByRole("button", { name: "Redo" }));
+  assert.equal(ui.getByRole("button", { name: "Bulleted list" }).getAttribute("aria-pressed"), "true");
+  fireEvent.click(ui.getByRole("button", { name: "Bulleted list" }));
+  fireEvent.click(ui.getByRole("button", { name: "Heading 2" }));
+  fireEvent.click(ui.getByRole("button", { name: "Save task" }));
+  await ui.findByText("Formatted task");
+  assert.equal(task?.prompt.trim(), "## **Important work**");
+  assert.equal(ui.getByRole("heading", { name: "Important work", level: 2 }).querySelector("strong")?.textContent, "Important work");
+  fireEvent.click(ui.getByRole("button", { name: "Edit Formatted task" }));
+  assert.ok(ui.getByRole("toolbar", { name: "Prompt formatting" }));
+  fireEvent.click(ui.getByRole("button", { name: "Cancel" }));
+});
+
+test("preserves unsupported Markdown and edits it in source mode", async () => {
+  const original = "Before\n\n<!-- important note -->\n\nAfter  \n";
+  let task = { id: "one", directory: "/workspace", name: "Legacy task", prompt: original, order: 0, status: "open" };
+  taskHandler = (_url, method, body) => {
+    if (method === "PATCH") task = { ...task, ...JSON.parse(body!) };
+    return new Response(JSON.stringify([task]), { status: 200 });
+  };
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
+  await ui.findByText("Legacy task");
+  fireEvent.click(ui.getByRole("button", { name: "Edit Legacy task" }));
+  assert.ok(ui.getByText(/cannot be safely converted/));
+  const source = ui.getByRole("textbox", { name: "Prompt" }) as HTMLTextAreaElement;
+  assert.equal(source.value, original);
+  fireEvent.change(ui.getByLabelText("Name"), { target: { value: "Renamed task" } });
+  fireEvent.click(ui.getByRole("button", { name: "Save task" }));
+  await ui.findByText("Renamed task");
+  assert.equal(task.prompt, original);
+  fireEvent.click(ui.getByRole("button", { name: "Edit Renamed task" }));
+  const updated = `${original}Extra`;
+  fireEvent.change(ui.getByRole("textbox", { name: "Prompt" }), { target: { value: updated } });
+  fireEvent.click(ui.getByRole("button", { name: "Save task" }));
+  await waitFor(() => assert.equal(task.prompt, updated));
+  assert.equal(task.prompt, updated);
+});
+
+test("keeps existing prompt bytes when editing other task fields", async () => {
+  const prompts = [
+    "First line\nSecond line  \n",
+    "Review [the guide](https://example.com) and `code`.",
+    "```ts\nconst value = 1;\n```",
+    "Use <literal> & special_characters",
+  ];
+  const tasks = prompts.map((prompt, index) => ({
+    id: String(index), directory: "/workspace", name: `Task ${index}`, prompt, order: index, status: "open",
+  }));
+  taskHandler = (url, method, body) => {
+    if (method === "PATCH") Object.assign(tasks[Number(url.split("/").at(-1))], JSON.parse(body!));
+    return new Response(JSON.stringify(tasks), { status: 200 });
+  };
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
+  await ui.findByText("Task 0");
+  for (let index = 0; index < prompts.length; index++) {
+    fireEvent.click(ui.getByRole("button", { name: `Edit Task ${index}` }));
+    fireEvent.change(ui.getByLabelText("Name"), { target: { value: `Updated ${index}` } });
+    fireEvent.click(ui.getByRole("button", { name: "Save task" }));
+    await ui.findByText(`Updated ${index}`);
+    assert.equal(tasks[index].prompt, prompts[index]);
+  }
 });
 
 test("starts and controls a queue while protecting task edits", async () => {

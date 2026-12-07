@@ -14,7 +14,7 @@ const frontend = fileURLToPath(new URL("../../frontend/dist/", import.meta.url))
 
 export function createApp(manager: SessionManager, port: number, taskStore = new TaskStore(), queue = new TaskQueue(manager, taskStore), hostname?: string): Hono {
   const app = new Hono();
-  const allowedHosts = new Set([`127.0.0.1:${port}`, "127.0.0.1:5173"]);
+  const allowedHosts = new Set([`127.0.0.1:${port}`, "127.0.0.1:6173"]);
   if (hostname) {
     allowedHosts.add(`${hostname}:${port}`);
     if (port === 80) allowedHosts.add(hostname);

@@ -71,7 +71,8 @@ test("runs open tasks in order with fresh Plan and Auto sessions and explicit co
     const directory = process.cwd();
     const first = store.create(directory, "first", "first prompt");
     const skipped = store.create(directory, "skipped", "skip", "done");
-    const second = store.create(directory, "second", "second prompt");
+    const secondPrompt = "## Second prompt\n\n- **Important** item";
+    const second = store.create(directory, "second", secondPrompt);
     store.reorder(directory, [second.id, skipped.id, first.id]);
     await session.start(directory);
     await session.prompt("old conversation");
@@ -80,7 +81,7 @@ test("runs open tasks in order with fresh Plan and Auto sessions and explicit co
     assert.deepEqual(store.list(directory).map((task) => task.status), ["in-progress", "done", "open"]);
     assert.equal(session.snapshot().configOptions.find((option) => option.id === "model")?.currentValue, "auto");
     assert.equal(session.snapshot().configOptions.find((option) => option.id === "mode")?.currentValue, "plan");
-    assert.equal(session.snapshot().transcript[0].text, "second prompt");
+    assert.equal(session.snapshot().transcript[0].text, secondPrompt);
     assert.equal(queue.snapshot().completed, 0);
     assert.equal((await request("/api/queue/complete", "POST")).status, 200);
     assert.equal(store.get(second.id).status, "done");
@@ -91,7 +92,7 @@ test("runs open tasks in order with fresh Plan and Auto sessions and explicit co
     await waitFor(queue, (state) => state.current?.id === first.id && state.phase === "waiting");
     assert.equal(getSpawnCount(), 3);
     assert.equal(session.snapshot().transcript[0].text, "first prompt");
-    assert.equal(session.snapshot().transcript.some((entry) => entry.text === "second prompt"), false);
+    assert.equal(session.snapshot().transcript.some((entry) => entry.text === secondPrompt), false);
     assert.equal((await request("/api/queue/complete", "POST")).status, 200);
     assert.equal(queue.snapshot().status, "completed");
     assert.equal(session.snapshot().status, "ready");

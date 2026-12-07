@@ -9,6 +9,9 @@
     "test": "tsx --test test/*.test.tsx"
   },
   "dependencies": {
+    "@tiptap/markdown": "^3.35.1",
+    "@tiptap/react": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
     "lucide-react": "^1.88.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",

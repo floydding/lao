@@ -283,6 +283,9 @@ test("validates API origin, host, and directory paths", async () => {
   const app = createApp(manager(), 3000);
   const headers = { host: "127.0.0.1:3000" };
   assert.equal((await app.request("/api/state", { headers })).status, 200);
+  const devHeaders = { host: "127.0.0.1:6173", origin: "http://127.0.0.1:6173" };
+  assert.equal((await app.request("/api/state", { headers: devHeaders })).status, 200);
+  assert.equal((await app.request("/api/state", { headers: { ...devHeaders, origin: "http://evil.example" } })).status, 403);
   assert.equal((await app.request("/api/state", { headers: { host: "evil.example:3000" } })).status, 403);
   assert.equal((await app.request("/api/state", { headers: { ...headers, origin: "http://evil.example" } })).status, 403);
   assert.equal((await app.request("/api/session", { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: "{}" })).status, 403);
