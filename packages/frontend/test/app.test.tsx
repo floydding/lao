@@ -17,6 +17,7 @@ globalThis.ResizeObserver = class {
 };
 const React = await import("react");
 const { act, cleanup, fireEvent, render, waitFor } = await import("@testing-library/react");
+const { default: userEvent } = await import("@testing-library/user-event");
 const { App } = await import("../src/App");
 
 class FakeEventSource {
@@ -126,6 +127,40 @@ test("shows the selected model and reported context usage in the session", async
   assert.ok(ui.getByText("Model selected: Auto"));
   assert.ok(ui.getByText("12,345 / 128,000 tokens"));
   assert.equal((ui.getByLabelText("Context window usage") as HTMLProgressElement).value, 12345);
+});
+
+test("displays the plan and sends the selected action while preserving review feedback", async () => {
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  await act(() => FakeEventSource.current.onopen?.());
+  const state = {
+    status: "ready", cwd: "/workspace", error: null, promptPending: false, planActionPending: false,
+    foreground: null, transcript: [], interactions: [], modes: null, configOptions: [],
+    planReview: { id: "review-1", summary: "Short summary", plan: "# Saved plan\nAdd tests.", error: null },
+  };
+  await act(() => FakeEventSource.current.state(state));
+  assert.ok(ui.getByText("Short summary"));
+  assert.ok(ui.getByRole("heading", { name: "Saved plan" }));
+  for (const [label, action] of [
+    ["Execute in autopilot", "autopilot"],
+    ["Execute interactively", "interactive"],
+    ["Do nothing", "dismiss"],
+  ] as const) {
+    await waitFor(() => assert.equal((ui.getByRole("button", { name: label }) as HTMLButtonElement).disabled, false));
+    fireEvent.click(ui.getByRole("button", { name: label }));
+    await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/plan" && entry.body === JSON.stringify({ id: "review-1", action }))));
+  }
+  await waitFor(() => assert.equal((ui.getByRole("button", { name: "Review and change" }) as HTMLButtonElement).disabled, false));
+  const actionCount = requests.filter((entry) => entry.url === "/api/plan").length;
+  fireEvent.click(ui.getByRole("button", { name: "Review and change" }));
+  await waitFor(() => assert.ok(document.activeElement === ui.getByLabelText("Message Copilot")));
+  assert.equal(requests.filter((entry) => entry.url === "/api/plan").length, actionCount);
+  assert.ok(ui.getByRole("heading", { name: "Saved plan" }));
+  assert.equal(requests.some((entry) => entry.url === "/api/prompt" || entry.url === "/api/config"), false);
+  await act(() => FakeEventSource.current.state({ ...state, planReview: { ...state.planReview, plan: null, error: "No saved plan was found." } }));
+  assert.ok(ui.getByRole("alert").textContent?.includes("No saved plan"));
+  assert.equal((ui.getByRole("button", { name: "Execute in autopilot" }) as HTMLButtonElement).disabled, true);
+  assert.equal((ui.getByRole("button", { name: "Execute interactively" }) as HTMLButtonElement).disabled, true);
 });
 
 test("manages task ordering and copies a prompt without sending it", async () => {
@@ -382,6 +417,122 @@ test("changes modern and legacy modes without confirmation", async () => {
   await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/config" && entry.body === '{"id":"legacy-mode","value":"plan"}')));
   assert.equal(confirmations, 0);
 });
+
+test("inserts newlines on Enter and sends only on Shift+Enter", async () => {
+  const ui = render(<App />);
+  const user = userEvent.setup({ document: dom.window.document });
+  await ui.findByText("/workspace");
+  await act(() => {
+    FakeEventSource.current.onopen?.();
+    FakeEventSource.current.state({
+      status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null,
+      transcript: [], interactions: [], modes: null, configOptions: [],
+    });
+  });
+  const input = ui.getByLabelText("Message Copilot") as HTMLTextAreaElement;
+  await user.click(input);
+  await user.keyboard("{Shift>}{Enter}{/Shift}");
+  assert.equal(requests.some((entry) => entry.url === "/api/prompt"), false);
+  await user.keyboard("Hello{Enter}world");
+  assert.equal(input.value, "Hello\nworld");
+  assert.equal(requests.some((entry) => entry.url === "/api/prompt"), false);
+  fireEvent.keyDown(input, { key: "Enter", shiftKey: true, isComposing: true });
+  assert.equal(requests.some((entry) => entry.url === "/api/prompt"), false);
+  await user.keyboard("{Shift>}{Enter}{/Shift}");
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/prompt" && entry.body === '{"text":"Hello\\nworld"}')));
+  await waitFor(() => assert.equal(input.value, ""));
+});
+
+for (const sendWithKeyboard of [true, false]) {
+  test(`keeps composer focus through sending by ${sendWithKeyboard ? "keyboard" : "button"} and the pending response`, async () => {
+    const ui = render(<App />);
+    const user = userEvent.setup({ document: dom.window.document });
+    await ui.findByText("/workspace");
+    const state = {
+      status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null,
+      transcript: [], interactions: [], modes: null, configOptions: [],
+    };
+    await act(() => {
+      FakeEventSource.current.onopen?.();
+      FakeEventSource.current.state(state);
+    });
+    const input = ui.getByLabelText("Message Copilot") as HTMLTextAreaElement;
+    await user.click(input);
+    await user.keyboard("Hello");
+    if (sendWithKeyboard) await user.keyboard("{Shift>}{Enter}{/Shift}");
+    else await user.click(ui.getByRole("button", { name: "Send" }));
+    await waitFor(() => assert.equal(input.value, ""));
+    assert.equal(document.activeElement, input);
+    await act(() => FakeEventSource.current.state({ ...state, promptPending: true }));
+    assert.equal(input.disabled, false);
+    assert.equal(input.readOnly, true);
+    assert.equal(document.activeElement, input);
+    await user.keyboard("not editable{Shift>}{Enter}{/Shift}");
+    assert.equal(input.value, "");
+    assert.equal(requests.filter((entry) => entry.url === "/api/prompt").length, 1);
+    await act(() => FakeEventSource.current.state(state));
+    assert.equal(document.activeElement, input);
+    assert.equal(input.readOnly, false);
+    await user.keyboard("Next prompt");
+    assert.equal(input.value, "Next prompt");
+
+    await act(() => FakeEventSource.current.state({ ...state, promptPending: true }));
+    const tasks = ui.getByRole("button", { name: "Tasks" });
+    tasks.focus();
+    await act(() => FakeEventSource.current.state(state));
+    assert.equal(document.activeElement, tasks);
+  });
+}
+
+for (const legacy of [false, true]) {
+  test(`cycles ${legacy ? "legacy" : "modern"} modes with Tab and Shift+Tab without losing focus`, async () => {
+    const ui = render(<App />);
+    const user = userEvent.setup({ document: dom.window.document });
+    await ui.findByText("/workspace");
+    const modes = [{ id: "ask", name: "Ask" }, { id: "plan", name: "Plan" }, { id: "auto", name: "Autopilot" }];
+    const base = {
+      status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null,
+      transcript: [], interactions: [],
+    };
+    const modeState = (current: string) => legacy
+      ? { modes: { currentModeId: current, availableModes: modes }, configOptions: [] }
+      : { modes: null, configOptions: [{ id: "mode", type: "select", category: "mode", name: "Mode", currentValue: current,
+        options: [{ group: "Modes", options: modes.map((mode) => ({ value: mode.id, name: mode.name })) }] }] };
+    await act(() => {
+      FakeEventSource.current.onopen?.();
+      FakeEventSource.current.state({ ...base, ...modeState("ask") });
+    });
+    const input = ui.getByLabelText("Message Copilot") as HTMLTextAreaElement;
+    await user.click(input);
+    const originalFetch = globalThis.fetch;
+    let finish!: (response: Response) => void;
+    globalThis.fetch = async (url, init) => {
+      if (String(url) === "/api/config") {
+        requests.push({ url: String(url), method: init?.method ?? "GET", body: String(init?.body) });
+        return new Promise<Response>((resolve) => { finish = resolve; });
+      }
+      return originalFetch(url, init);
+    };
+    try {
+      await user.tab();
+      assert.equal(document.activeElement, input);
+      assert.equal(input.disabled, false);
+      assert.equal(input.readOnly, true);
+      assert.equal(requests.at(-1)?.body, JSON.stringify({ id: legacy ? "legacy-mode" : "mode", value: "plan" }));
+      const requestCount = requests.length;
+      await user.tab({ shift: true });
+      assert.equal(document.activeElement, input);
+      assert.equal(requests.length, requestCount);
+      await act(async () => { finish(new Response('{"ok":true}')); });
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+    await act(() => FakeEventSource.current.state({ ...base, ...modeState("ask") }));
+    await user.tab({ shift: true });
+    await waitFor(() => assert.ok(requests.some((entry) => entry.body === JSON.stringify({ id: legacy ? "legacy-mode" : "mode", value: "auto" }))));
+    assert.equal(document.activeElement, input);
+  });
+}
 
 test("follows mobile conversation updates only while near the bottom", async () => {
   mobile = true;

@@ -1,7 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { realpath, stat } from "node:fs/promises";
-import { isAbsolute } from "node:path";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import * as acp from "@agentclientprotocol/sdk";
 import { Ajv } from "ajv";
@@ -19,6 +20,19 @@ type Form = {
   request: acp.CreateElicitationRequest;
 };
 type Interaction = Permission | Form;
+type PlanReview = { id: string; summary: string; plan: string | null; error: string | null };
+type PromptOutcome = "completed" | "cancelled" | "failed";
+
+const planModeIds = ["https://agentclientprotocol.com/protocol/session-modes#plan", "plan"];
+const executionModeIds = {
+  interactive: ["https://agentclientprotocol.com/protocol/session-modes#agent", "interactive", "agent", "ask"],
+  autopilot: ["https://agentclientprotocol.com/protocol/session-modes#autopilot", "autopilot"],
+};
+
+async function readSessionPlan(sessionId: string): Promise<string> {
+  if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw new Error("Invalid session ID");
+  return readFile(join(process.env.COPILOT_HOME || join(homedir(), ".copilot"), "session-state", sessionId, "plan.md"), "utf8");
+}
 
 export type SessionState = {
   revision: number;
@@ -33,6 +47,8 @@ export type SessionState = {
   configOptions: acp.SessionConfigOption[];
   contextUsage: { used: number; size: number } | null;
   modes: acp.SessionModeState | null;
+  planReview: PlanReview | null;
+  planActionPending: boolean;
 };
 
 const initialState = (): SessionState => ({
@@ -48,6 +64,8 @@ const initialState = (): SessionState => ({
   configOptions: [],
   contextUsage: null,
   modes: null,
+  planReview: null,
+  planActionPending: false,
 });
 
 export class SessionManager {
@@ -59,9 +77,13 @@ export class SessionManager {
   private toolCalls = new Map<string, Record<string, unknown>>();
   private generation = 0;
   private closeSupported = false;
+  private configPending: symbol | null = null;
 
-  constructor(private readonly spawnAgent: () => ChildProcessWithoutNullStreams = () =>
-    spawn("copilot", ["--acp"], { stdio: "pipe" })) {}
+  constructor(
+    private readonly spawnAgent: () => ChildProcessWithoutNullStreams = () =>
+      spawn("copilot", ["--acp"], { stdio: "pipe" }),
+    private readonly readPlan: (sessionId: string) => Promise<string> = readSessionPlan,
+  ) {}
 
   snapshot(): SessionState {
     return structuredClone(this.state);
@@ -93,6 +115,7 @@ export class SessionManager {
     if (!isAbsolute(cwd)) throw new Error("Directory must be an absolute path");
     const revision = this.state.revision;
     this.state = { ...initialState(), revision };
+    this.configPending = null;
     this.toolCalls.clear();
     this.state.status = "starting";
     this.state.cwd = cwd;
@@ -179,6 +202,8 @@ export class SessionManager {
     this.state.status = "failed";
     this.state.error = message;
     this.state.promptPending = false;
+    this.state.planActionPending = false;
+    this.state.planReview = null;
     this.cancelInteractions();
     this.connection?.close();
     this.connection = null;
@@ -211,24 +236,51 @@ export class SessionManager {
     this.publish();
   }
 
-  async prompt(text: string): Promise<"completed" | "cancelled" | "failed"> {
+  private currentMode(): string | null {
+    const option = this.state.configOptions.find((entry) => entry.type === "select" && entry.category === "mode");
+    return option?.type === "select" ? option.currentValue : this.state.modes?.currentModeId ?? null;
+  }
+
+  async prompt(text: string): Promise<PromptOutcome> {
     const { connection, sessionId } = this.requireSession();
-    if (this.state.promptPending) throw new Error("A prompt is already running");
+    if (this.state.promptPending || this.state.planActionPending) throw new Error("A prompt or plan action is already running");
     if (!text.trim()) throw new Error("Prompt cannot be empty");
     const generation = this.generation;
+    const startedInPlan = planModeIds.includes(this.currentMode() ?? "");
+    const transcriptStart = this.state.transcript.length;
+    this.state.planReview = null;
     this.state.promptPending = true;
     this.state.error = null;
     this.state.transcript.push({ kind: "user", text });
     this.publish();
-    let outcome: "completed" | "cancelled" | "failed" = "failed";
+    let outcome: PromptOutcome = "failed";
     try {
       const result = await connection.agent.request(acp.methods.agent.session.prompt, {
-        sessionId, prompt: [{ type: "text", text }],
+        sessionId, prompt: [
+          { type: "text", text },
+          ...(startedInPlan ? [{ type: "text" as const, text: "When a saved plan is available, briefly summarize it in your response." }] : []),
+        ],
       });
       if (generation === this.generation) {
         this.state.foreground = result.stopReason;
         outcome = result.stopReason === "end_turn" ? "completed" : result.stopReason === "cancelled" ? "cancelled" : "failed";
         if (outcome === "failed") this.state.error = `Prompt ended: ${result.stopReason}`;
+        if (outcome === "completed" && startedInPlan && planModeIds.includes(this.currentMode() ?? "")) {
+          const summary = this.state.transcript.slice(transcriptStart).filter((entry) => entry.kind === "agent").map((entry) => entry.text).join("\n\n");
+          let plan: string | null = null;
+          let error: string | null = null;
+          try {
+            plan = await this.readPlan(sessionId);
+            if (!plan.trim()) { plan = null; error = "The saved plan is empty."; }
+          } catch (reason) {
+            error = reason instanceof Error && "code" in reason && reason.code === "ENOENT"
+              ? "No saved plan was found for this session."
+              : `Could not read the saved plan: ${reason instanceof Error ? reason.message : String(reason)}`;
+          }
+          if (generation === this.generation && planModeIds.includes(this.currentMode() ?? "")) {
+            this.state.planReview = { id: randomUUID(), summary, plan, error };
+          }
+        }
       }
     } catch (error) {
       if (generation === this.generation && this.state.status !== "failed") {
@@ -253,6 +305,22 @@ export class SessionManager {
   }
 
   async setConfig(id: string, value: string): Promise<void> {
+    if (this.state.planActionPending || this.configPending) throw new Error("A configuration or plan action is already running");
+    const operation = Symbol();
+    const generation = this.generation;
+    this.configPending = operation;
+    try {
+      await this.applyConfig(id, value);
+      if (generation === this.generation && !planModeIds.includes(this.currentMode() ?? "") && this.state.planReview) {
+        this.state.planReview = null;
+        this.publish();
+      }
+    } finally {
+      if (this.configPending === operation) this.configPending = null;
+    }
+  }
+
+  private async applyConfig(id: string, value: string): Promise<void> {
     const { connection, sessionId } = this.requireSession();
     const generation = this.generation;
     const option = this.state.configOptions.find((entry) => entry.id === id);
@@ -270,6 +338,69 @@ export class SessionManager {
       throw new Error("Configuration option is unavailable");
     }
     this.publish();
+  }
+
+  dismissPlan(id: string): void {
+    this.requireSession();
+    if (this.state.planActionPending || this.state.promptPending || this.state.planReview?.id !== id) {
+      throw new Error("Plan review is no longer available");
+    }
+    this.state.planReview = null;
+    this.publish();
+  }
+
+  async executePlan(id: string, mode: keyof typeof executionModeIds): Promise<{ prompt: Promise<PromptOutcome> }> {
+    const { sessionId } = this.requireSession();
+    const review = this.state.planReview;
+    if (this.state.planActionPending || this.configPending || this.state.promptPending || !review || review.id !== id || !review.plan) {
+      throw new Error("Plan review is no longer available or has no saved plan");
+    }
+    if (!planModeIds.includes(this.currentMode() ?? "")) throw new Error("Session is no longer in Plan mode");
+    const generation = this.generation;
+    this.state.planActionPending = true;
+    this.publish();
+    try {
+      const currentPlan = await this.readPlan(sessionId);
+      if (generation !== this.generation) throw new Error("Session changed while reading the plan");
+      this.requireSession();
+      if (currentPlan !== review.plan) {
+        this.state.planReview = {
+          ...review,
+          id: randomUUID(),
+          summary: "",
+          plan: currentPlan.trim() ? currentPlan : null,
+          error: currentPlan.trim() ? null : "The saved plan is empty.",
+        };
+        this.publish();
+        throw new Error("The saved plan changed. Review it before executing.");
+      }
+      const option = this.state.configOptions.find((entry) => entry.type === "select" && entry.category === "mode");
+      if (option?.type === "select") {
+        const values = option.options.flatMap((entry) => "options" in entry ? entry.options : [entry]);
+        const selected = executionModeIds[mode].find((value) => values.some((entry) => entry.value === value));
+        if (!selected) throw new Error(`${mode} mode is unavailable`);
+        await this.applyConfig(option.id, selected);
+        if (generation !== this.generation) throw new Error("Session changed while selecting execution mode");
+        this.requireSession();
+        if (this.currentMode() !== selected) throw new Error(`Agent did not select ${mode} mode`);
+      } else {
+        const selected = executionModeIds[mode].find((value) => this.state.modes?.availableModes.some((entry) => entry.id === value));
+        if (!selected) throw new Error(`${mode} mode is unavailable`);
+        await this.applyConfig("legacy-mode", selected);
+        if (generation !== this.generation) throw new Error("Session changed while selecting execution mode");
+        this.requireSession();
+        if (this.currentMode() !== selected) throw new Error(`Agent did not select ${mode} mode`);
+      }
+      this.state.planReview = null;
+      this.state.planActionPending = false;
+      const prompt = this.prompt(`Implement the following approved plan:\n\n${review.plan}`);
+      return { prompt };
+    } finally {
+      if (generation === this.generation && this.state.planActionPending) {
+        this.state.planActionPending = false;
+        this.publish();
+      }
+    }
   }
 
   private waitForPermission(request: acp.RequestPermissionRequest, signal: AbortSignal): Promise<acp.RequestPermissionResponse> {

@@ -104,7 +104,9 @@ nav { display: grid; gap: 4px; }
 .interaction h2, .interaction h3, .task-form h3 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
 .interaction p { color: #c3c6be; font-size: 13px; line-height: 1.5; }
 .interaction label, .task-form label { margin: 12px 0; }
-.interaction button { margin: 4px 8px 4px 0; padding: 8px 12px; border: 1px solid #454a42; background: #30342e; }
+.interaction button { margin: 4px 8px 4px 0; padding: 5px 9px; border: 1px solid #454a42; background: #30342e; font-size: 12px; }
+.interaction form .interaction-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.interaction-actions button { min-width: 0; margin: 4px 0; padding: 5px 6px; white-space: nowrap; }
 .composer { flex: none; width: min(calc(100% - 72px), 808px); align-self: center; margin: 0 36px 26px; padding: 14px; background: #1c1f1b; border: 1px solid #3b4039; border-radius: 10px; }
 .composer:focus-within { outline: 2px solid #d5ab73; outline-offset: -2px; }
 .composer label { font-size: 11px; color: #a9aea5; }

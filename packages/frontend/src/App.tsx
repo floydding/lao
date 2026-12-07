@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import { FolderOpen, MessageSquare, ListTodo, Square, Send } from "lucide-react";
 import type { SessionState } from "../../backend/src/session";
@@ -34,6 +34,7 @@ export function App() {
   const [browseError, setBrowseError] = useState("");
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
+  const [focusReviewFeedback, setFocusReviewFeedback] = useState(false);
   const [workspace, setWorkspace] = useState<string | null>(savedWorkspace.path);
   const [browsing, setBrowsing] = useState(!savedWorkspace.path);
   const [view, setView] = useState<"conversation" | "tasks">("conversation");
@@ -47,6 +48,10 @@ export function App() {
   const queueActive = queue?.status === "running" || queue?.status === "stopping";
   const selectedWorkspace = queueActive ? queue.directory : active ? state.cwd : workspace;
   const showBrowser = !queueActive && !active && browsing;
+  const promptReadOnly = busy || !connected || Boolean(state?.promptPending) || Boolean(state?.planActionPending) ||
+    (queueActive && queue.phase !== "waiting");
+  const canSendPrompt = Boolean(prompt.trim()) && !busy && connected && Boolean(state) &&
+    !state?.promptPending && !state?.planActionPending && (!queueActive || queue.phase === "waiting");
 
   useEffect(() => {
     if (!workspace) return;
@@ -58,6 +63,15 @@ export function App() {
       setStorageError("Could not save the workspace to browser storage.");
     }
   }, [workspace]);
+
+  useEffect(() => {
+    if (!focusReviewFeedback || busy || state?.promptPending || state?.planActionPending) return;
+    const textarea = composerRef.current?.querySelector("textarea");
+    if (textarea && !textarea.readOnly) {
+      textarea.focus();
+      setFocusReviewFeedback(false);
+    }
+  }, [focusReviewFeedback, busy, state?.promptPending, state?.planActionPending, queue?.phase, view]);
 
   useEffect(() => {
     const stream = new EventSource("/api/events");
@@ -97,7 +111,7 @@ export function App() {
     } else {
       element.scrollTop = element.scrollHeight;
     }
-  }, [state?.transcript, state?.interactions, view]);
+  }, [state?.transcript, state?.interactions, state?.planReview, view]);
 
   useEffect(() => {
     function onScroll() {
@@ -161,7 +175,39 @@ export function App() {
 
   async function sendPrompt(event: FormEvent) {
     event.preventDefault();
+    if (!canSendPrompt) return;
+    composerRef.current?.querySelector("textarea")?.focus();
     if (await action("/api/prompt", "POST", { text: prompt })) setPrompt("");
+  }
+
+  function handlePromptKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === "Enter" && event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (canSendPrompt) composerRef.current?.requestSubmit();
+      return;
+    }
+
+    if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    if (event.repeat || promptReadOnly) return;
+
+    const direction = event.shiftKey ? -1 : 1;
+    const modeOption = state?.configOptions.find((option) => option.type === "select" && option.category === "mode");
+    if (modeOption?.type === "select") {
+      const modes = modeOption.options.flatMap((entry) => "options" in entry ? entry.options : [entry]);
+      if (modes.length < 2) return;
+      const currentIndex = modes.findIndex((mode) => mode.value === modeOption.currentValue);
+      const nextMode = modes[(currentIndex + direction + modes.length) % modes.length];
+      void action("/api/config", "POST", { id: modeOption.id, value: nextMode.value });
+      return;
+    }
+
+    const legacyMode = state?.modes;
+    if (!legacyMode || legacyMode.availableModes.length < 2) return;
+    const currentIndex = legacyMode.availableModes.findIndex((mode) => mode.id === legacyMode.currentModeId);
+    const nextMode = legacyMode.availableModes[(currentIndex + direction + legacyMode.availableModes.length) % legacyMode.availableModes.length];
+    void action("/api/config", "POST", { id: "legacy-mode", value: nextMode.id });
   }
 
   return (
@@ -192,7 +238,7 @@ export function App() {
         {queue?.status === "failed" && <p role="alert" className="error">Queue stopped: {queue.error}. Reopen the task to retry it.</p>}
         {queueActive && <section className="queue-bar" aria-label="Task queue">
           <div role="status"><strong>{queue.current?.name ?? "Preparing queue"}</strong> · {queue.completed} of {queue.total} complete · {queue.phase ?? queue.status}</div>
-          <div className="actions"><button className="primary" disabled={busy || !connected || queue.phase !== "waiting" || state?.status !== "ready" || state.promptPending || state.interactions.length > 0} onClick={() => void action("/api/queue/complete")}>Complete task</button>
+          <div className="actions"><button className="primary" disabled={busy || !connected || queue.phase !== "waiting" || state?.status !== "ready" || state.promptPending || state.planActionPending || state.interactions.length > 0} onClick={() => void action("/api/queue/complete")}>Complete task</button>
             <button className="secondary" disabled={busy || !connected || queue.status !== "running"} onClick={() => void action("/api/queue", "DELETE")}>Stop queue</button></div>
         </section>}
         {view === "tasks" && (selectedWorkspace ? <TaskPanel key={selectedWorkspace} directory={selectedWorkspace} queueActive={queueActive} connected={connected} actionBusy={busy} queueRevision={queue?.revision ?? 0} startQueue={() => { void action("/api/queue", "POST", { directory: selectedWorkspace }); }} runTask={(taskId) => { void action("/api/queue", "POST", { directory: selectedWorkspace, taskId }); }} copyPrompt={(text) => {
@@ -229,15 +275,26 @@ export function App() {
                   {interaction.request.options.map((option) => <button className="secondary" key={option.optionId} disabled={busy || !connected} onClick={() => void action("/api/interaction", "POST", { id: interaction.id, value: option.optionId })}>{option.name} ({option.kind})</button>)}
                 </section>
               ) : <Clarification key={interaction.id} interaction={interaction} disabled={busy || !connected} submit={(value) => void action("/api/interaction", "POST", { id: interaction.id, value })} />)}
+              {state.planReview && <section className="interaction plan-review" aria-label="Plan review">
+                <h2>Plan ready for review</h2>
+                <p>Copilot's response</p>
+                {state.planReview.summary ? <div className="markdown"><ReactMarkdown components={{ a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" /> }}>{state.planReview.summary}</ReactMarkdown></div> : <p>Copilot did not provide a summary.</p>}
+                {state.planReview.plan ? <details open><summary>Saved plan</summary><div className="markdown"><ReactMarkdown components={{ a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" /> }}>{state.planReview.plan}</ReactMarkdown></div></details> : <p role="alert">{state.planReview.error}</p>}
+                <p>Autopilot may automatically approve operations. Review the plan before executing.</p>
+                <button disabled={busy || !connected || state.promptPending || state.planActionPending || !state.planReview.plan || (queueActive && queue.phase !== "waiting")} onClick={() => void action("/api/plan", "POST", { id: state.planReview!.id, action: "autopilot" })}>Execute in autopilot</button>
+                <button disabled={busy || !connected || state.promptPending || state.planActionPending || (queueActive && queue.phase !== "waiting")} onClick={() => setFocusReviewFeedback(true)}>Review and change</button>
+                <button disabled={busy || !connected || state.promptPending || state.planActionPending || !state.planReview.plan || (queueActive && queue.phase !== "waiting")} onClick={() => void action("/api/plan", "POST", { id: state.planReview!.id, action: "interactive" })}>Execute interactively</button>
+                <button disabled={busy || !connected || state.promptPending || state.planActionPending || (queueActive && queue.phase !== "waiting")} onClick={() => void action("/api/plan", "POST", { id: state.planReview!.id, action: "dismiss" })}>Do nothing</button>
+              </section>}
             </section>
             <form ref={composerRef} className="composer" onSubmit={(event) => void sendPrompt(event)}>
               <label htmlFor="prompt">Message Copilot</label>
-              <textarea id="prompt" placeholder="Ask Copilot to work on something…" value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={busy || !connected || state.promptPending || (queueActive && queue.phase !== "waiting")} rows={3} />
+              <textarea id="prompt" placeholder="Ask Copilot to work on something…" value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={handlePromptKeyDown} readOnly={promptReadOnly} rows={3} />
               <div className="composer-footer">
-                <ConfigControls state={state} disabled={busy || !connected || (queueActive && queue.phase === "starting")} change={(id, value) => void action("/api/config", "POST", { id, value })} />
+                <ConfigControls state={state} disabled={busy || !connected || state.planActionPending || (queueActive && queue.phase === "starting")} change={(id, value) => void action("/api/config", "POST", { id, value })} />
                 <span className="composer-status" role="status">{state.promptPending ? `Working${state.foreground ? `: ${state.foreground}` : "…"}` : "Ready"}</span><div className="actions">
                 {state.promptPending && !queueActive && <button className="secondary cancel-prompt" type="button" disabled={busy || !connected} onClick={() => void action("/api/cancel")}><Square size={15} aria-hidden="true" /><span>Cancel prompt</span></button>}
-                <button className="primary send-prompt" type="submit" disabled={busy || !connected || state.promptPending || !prompt.trim() || (queueActive && queue.phase !== "waiting")}><Send size={15} aria-hidden="true" /><span>Send</span></button>
+                <button className="primary send-prompt" type="submit" disabled={!canSendPrompt}><Send size={15} aria-hidden="true" /><span>Send</span></button>
               </div></div>
             </form>
           </div>}
@@ -359,9 +416,9 @@ function Clarification({ interaction, disabled, submit }: {
   return <section className="interaction">
     <h2>Copilot has a question</h2>
     <p>{interaction.request.message}</p>
-    {!supported ? <p role="alert">This form contains unsupported fields. Decline or cancel the request.</p> : (
-      <form onSubmit={(event) => { event.preventDefault(); submit({ action: "accept", content: values }); }}>
-        {fields.map(([name, raw]) => {
+    {!supported && <p role="alert">This form contains unsupported fields. Decline or cancel the request.</p>}
+    <form onSubmit={(event) => { event.preventDefault(); submit({ action: "accept", content: values }); }}>
+      {supported && fields.map(([name, raw]) => {
           if (!isRecord(raw)) return null;
           const label = typeof raw.title === "string" ? raw.title : name;
           const enumValues = Array.isArray(raw.enum) ? raw.enum.filter((item): item is string => typeof item === "string") : [];
@@ -384,12 +441,13 @@ function Clarification({ interaction, disabled, submit }: {
                     else update(name, raw.type === "number" || raw.type === "integer" ? Number(event.target.value) : event.target.value);
                   }} />}
           </label>;
-        })}
-        <button type="submit" disabled={disabled}>Submit</button>
-      </form>
-    )}
-    <button disabled={disabled} onClick={() => submit({ action: "decline" })}>Decline</button>
-    <button disabled={disabled} onClick={() => submit({ action: "cancel" })}>Cancel question</button>
+      })}
+      <div className="interaction-actions">
+        {supported && <button type="submit" disabled={disabled}>Submit</button>}
+        <button type="button" disabled={disabled} onClick={() => submit({ action: "decline" })}>Decline</button>
+        <button type="button" disabled={disabled} onClick={() => submit({ action: "cancel" })}>Cancel question</button>
+      </div>
+    </form>
   </section>;
 }
 

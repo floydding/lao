@@ -154,10 +154,24 @@ export class TaskQueue {
     }
   }
 
+  async executePlan(id: string, mode: "interactive" | "autopilot"): Promise<void> {
+    if (this.state.status !== "running" || this.state.phase !== "waiting" || this.configOperation) {
+      throw new TaskError("Task session is not ready for plan execution", 409);
+    }
+    const operation = Symbol();
+    this.configOperation = operation;
+    try {
+      const { prompt } = await this.manager.executePlan(id, mode);
+      this.observePrompt(prompt);
+    } finally {
+      if (this.configOperation === operation) this.configOperation = null;
+    }
+  }
+
   complete(): void {
     const session = this.manager.snapshot();
     if (this.state.status !== "running" || this.state.phase !== "waiting" || !this.state.current ||
-        session.status !== "ready" || session.promptPending || session.interactions.length || this.configOperation) {
+        session.status !== "ready" || session.promptPending || session.planActionPending || session.interactions.length || this.configOperation) {
       throw new TaskError("The current task is not ready to complete", 409);
     }
     try {

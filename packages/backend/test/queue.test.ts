@@ -14,7 +14,7 @@ const fixture = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.u
 const migrationsFolder = fileURLToPath(new URL("../drizzle", import.meta.url));
 const headers = { host: "127.0.0.1:3000", origin: "http://127.0.0.1:3000", "content-type": "application/json" };
 
-function setup(scenario?: string) {
+function setup(scenario?: string, readPlan?: (sessionId: string) => Promise<string>) {
   const sqlite = new Database(":memory:");
   const db = drizzle(sqlite);
   migrate(db, { migrationsFolder });
@@ -23,7 +23,7 @@ function setup(scenario?: string) {
   const session = new SessionManager(() => {
     spawnCount++;
     return spawn(process.execPath, scenario ? [fixture, scenario] : [fixture], { stdio: "pipe" });
-  });
+  }, readPlan);
   const queue = new TaskQueue(session, store);
   const app = createApp(session, 3000, store, queue);
   const request = (path: string, method = "GET", data: unknown = {}) =>
@@ -34,6 +34,22 @@ function setup(scenario?: string) {
     store.close();
   } };
 }
+
+test("executes a queued plan and reports execution failures without completing the task", async () => {
+  const { store, session, queue, request, close } = setup("execution-fails", async () => "# Plan");
+  try {
+    const task = store.create(process.cwd(), "task", "plan");
+    await queue.start(process.cwd());
+    await waitFor(queue, (state) => state.phase === "waiting");
+    const id = session.snapshot().planReview!.id;
+    assert.equal((await request("/api/plan", "POST", { id, action: "autopilot" })).status, 200);
+    await waitFor(queue, (state) => state.status === "failed");
+    assert.match(queue.snapshot().error ?? "", /Prompt failed/);
+    assert.equal(store.get(task.id).status, "in-progress");
+    assert.equal(queue.snapshot().completed, 0);
+    assert.equal((await request("/api/plan", "POST", { id, action: "autopilot" })).status, 400);
+  } finally { await close(); }
+});
 
 function waitFor(queue: TaskQueue, predicate: (state: QueueState) => boolean): Promise<QueueState> {
   return new Promise((resolve, reject) => {

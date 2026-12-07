@@ -27,6 +27,10 @@ The dark workspace interface supports browsing directories, creating and editing
 
 On mobile, all modals fill the screen and their content scrolls. The session prompt composer stays at the bottom, spans the screen width, and uses a single compact action row with truncated selected values and icon-only Send and Cancel buttons. Full model and mode names remain available in the selection menus. The composer and new/edit task modal inputs use 16px text to prevent automatic focus zoom while preserving pinch-to-zoom.
 
+In the chat composer, Enter inserts a newline and Shift+Enter sends the prompt. Tab cycles to the next available mode and Shift+Tab cycles to the previous mode, keeping focus in the composer. Sending by keyboard or the Send button keeps focus in the input; it becomes read-only while Copilot is working and editable again when ready, without moving focus from another control if the user has navigated away.
+
+LAO asks Copilot to briefly summarize an available saved plan in Plan-mode responses. After a successful Plan-mode response, regular sessions and task runs show Copilot's response and the saved session plan, with choices to execute in autopilot, review and send changes in Plan mode, execute interactively, or do nothing. The choices appear after any completed Plan-mode response, not only after a final plan; pending Copilot questions must be answered first. If there is no readable saved plan, execution is disabled. A changed plan must be reviewed again before execution. Autopilot may automatically approve operations. Task completion remains explicit.
+
 Links in agent responses open in a new tab.
 
 Directory inputs must be existing absolute directories; symbolic links are resolved to their real paths. If a directory is removed, its tasks cannot be listed or reordered by directory until it exists again, but individual tasks remain accessible by ID.

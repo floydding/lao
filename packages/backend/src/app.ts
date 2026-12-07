@@ -115,7 +115,7 @@ export function createApp(manager: SessionManager, port: number, taskStore = new
     const body: unknown = await c.req.json();
     if (!isRecord(body) || typeof body.text !== "string" || !body.text.trim()) throw new Error("Prompt cannot be empty");
     const state = manager.snapshot();
-    if (state.status !== "ready" || state.promptPending) throw new Error("Session is not ready for a prompt");
+    if (state.status !== "ready" || state.promptPending || state.planActionPending) throw new Error("Session is not ready for a prompt");
     if (queue.isActive() && queue.snapshot().phase !== "waiting") throw new TaskError("Task session is not ready for another prompt", 409);
     const prompt = manager.prompt(body.text);
     if (queue.isActive()) queue.observePrompt(prompt);
@@ -133,6 +133,21 @@ export function createApp(manager: SessionManager, port: number, taskStore = new
     if (!isRecord(body) || typeof body.id !== "string" || typeof body.value !== "string") throw new Error("Invalid configuration");
     if (queue.isActive()) await queue.configure(body.id, body.value);
     else await manager.setConfig(body.id, body.value);
+    return c.json({ ok: true });
+  });
+  app.post("/api/plan", async (c) => {
+    const body: unknown = await c.req.json();
+    if (!isRecord(body) || typeof body.id !== "string" ||
+        (body.action !== "dismiss" && body.action !== "interactive" && body.action !== "autopilot")) {
+      throw new Error("Invalid plan action");
+    }
+    if (queue.isActive() && queue.snapshot().phase !== "waiting") throw new TaskError("Task session is not ready for a plan action", 409);
+    if (body.action === "dismiss") manager.dismissPlan(body.id);
+    else if (queue.isActive()) await queue.executePlan(body.id, body.action);
+    else {
+      const { prompt } = await manager.executePlan(body.id, body.action);
+      void prompt.catch((error: unknown) => console.error("Plan execution failed:", error));
+    }
     return c.json({ ok: true });
   });
   app.post("/api/interaction", async (c) => {

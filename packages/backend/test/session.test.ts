@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { SessionManager, type SessionState } from "../src/session.js";
@@ -156,6 +159,124 @@ test("validates clarification answers and keeps requests until answered", async 
   } finally {
     await session.stop();
   }
+});
+
+test("shows a saved plan after Plan-mode responses and executes each selected mode once", async () => {
+  for (const [scenario, selection, expected] of [
+    ["acp-mode", "autopilot", "https://agentclientprotocol.com/protocol/session-modes#autopilot"],
+    ["acp-mode", "interactive", "https://agentclientprotocol.com/protocol/session-modes#agent"],
+    ["legacy-mode", "autopilot", "autopilot"],
+  ] as const) {
+    const session = new SessionManager(
+      () => spawn(process.execPath, [fixture, scenario], { stdio: "pipe" }),
+      async () => "# Saved plan\nImplement the feature.",
+    );
+    try {
+      await session.start(process.cwd());
+      await session.setConfig(scenario === "legacy-mode" ? "legacy-mode" : "mode",
+        scenario === "acp-mode" ? "https://agentclientprotocol.com/protocol/session-modes#plan" : "plan");
+      await session.prompt("make a plan");
+      const review = session.snapshot().planReview;
+      assert.equal(review?.plan, "# Saved plan\nImplement the feature.");
+      assert.equal(review?.summary, "Hello world");
+      const execution = session.executePlan(review!.id, selection);
+      await assert.rejects(session.executePlan(review!.id, selection), /no longer available/);
+      const { prompt } = await execution;
+      assert.equal(await prompt, "completed");
+      assert.equal(session.snapshot().planReview, null);
+      assert.equal(scenario === "legacy-mode" ? session.snapshot().modes?.currentModeId
+        : session.snapshot().configOptions.find((option) => option.id === "mode")?.currentValue, expected);
+      assert.equal(session.snapshot().transcript.filter((entry) => entry.kind === "user" && entry.text.startsWith("Implement the following approved plan:")).length, 1);
+    } finally { await session.stop(); }
+  }
+});
+
+test("reads the plan from the session directory under COPILOT_HOME", async () => {
+  const home = await mkdtemp(join(tmpdir(), "lao-plan-test-"));
+  const previous = process.env.COPILOT_HOME;
+  const session = manager();
+  try {
+    process.env.COPILOT_HOME = home;
+    await mkdir(join(home, "session-state", "test-session"), { recursive: true });
+    await writeFile(join(home, "session-state", "test-session", "plan.md"), "# Real saved plan");
+    await session.start(process.cwd());
+    await session.setConfig("mode", "plan");
+    await session.prompt("plan");
+    assert.equal(session.snapshot().planReview?.plan, "# Real saved plan");
+  } finally {
+    await session.stop();
+    if (previous === undefined) delete process.env.COPILOT_HOME;
+    else process.env.COPILOT_HOME = previous;
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("asks Copilot for a summary only during Plan-mode turns", async () => {
+  const session = new SessionManager(() => spawn(process.execPath, [fixture, "summary-instruction"], { stdio: "pipe" }), async () => "# Plan");
+  try {
+    await session.start(process.cwd());
+    await session.prompt("normal prompt");
+    assert.doesNotMatch(session.snapshot().transcript.at(-1)?.text ?? "", /Summary requested/);
+    await session.setConfig("mode", "plan");
+    await session.prompt("plan");
+    assert.match(session.snapshot().planReview?.summary ?? "", /Summary requested/);
+  } finally { await session.stop(); }
+});
+
+test("requires renewed review if the saved plan changes before execution", async () => {
+  let plan = "# Original plan";
+  const session = new SessionManager(() => spawn(process.execPath, [fixture], { stdio: "pipe" }), async () => plan);
+  try {
+    await session.start(process.cwd());
+    await session.setConfig("mode", "plan");
+    await session.prompt("plan");
+    const id = session.snapshot().planReview!.id;
+    plan = "# Changed plan";
+    await assert.rejects(session.executePlan(id, "autopilot"), /plan changed/i);
+    assert.equal(session.snapshot().planReview?.plan, plan);
+    assert.notEqual(session.snapshot().planReview?.id, id);
+    assert.equal(session.snapshot().configOptions.find((option) => option.id === "mode")?.currentValue, "plan");
+  } finally { await session.stop(); }
+});
+
+test("dismisses or revises plan review without executing and surfaces missing plans", async () => {
+  let plan: string | null = "# Original plan";
+  const session = new SessionManager(() => spawn(process.execPath, [fixture], { stdio: "pipe" }), async () => {
+    if (plan === null) throw Object.assign(new Error("not found"), { code: "ENOENT" });
+    return plan;
+  });
+  try {
+    await session.start(process.cwd());
+    await session.setConfig("mode", "plan");
+    await session.prompt("plan");
+    const first = session.snapshot().planReview!;
+    session.dismissPlan(first.id);
+    assert.equal(session.snapshot().planReview, null);
+    assert.throws(() => session.dismissPlan(first.id), /no longer available/);
+    plan = "# Revised plan";
+    await session.prompt("Change the plan");
+    assert.equal(session.snapshot().planReview?.plan, "# Revised plan");
+    plan = null;
+    await session.prompt("Another plan");
+    const missing = session.snapshot().planReview!;
+    assert.match(missing.error ?? "", /No saved plan/);
+    await assert.rejects(session.executePlan(missing.id, "interactive"), /no saved plan/);
+    assert.equal(session.snapshot().configOptions.find((option) => option.id === "mode")?.currentValue, "plan");
+  } finally { await session.stop(); }
+});
+
+test("keeps plan review available if execution mode selection fails", async () => {
+  const session = new SessionManager(() => spawn(process.execPath, [fixture, "reject-execution"], { stdio: "pipe" }), async () => "# Plan");
+  try {
+    await session.start(process.cwd());
+    await session.setConfig("mode", "plan");
+    await session.prompt("plan");
+    const id = session.snapshot().planReview!.id;
+    await assert.rejects(session.executePlan(id, "autopilot"), /Autopilot rejected/);
+    assert.equal(session.snapshot().planReview?.id, id);
+    assert.equal(session.snapshot().planActionPending, false);
+    assert.equal(session.snapshot().transcript.filter((entry) => entry.kind === "user").length, 1);
+  } finally { await session.stop(); }
 });
 
 test("validates API origin, host, and directory paths", async () => {
