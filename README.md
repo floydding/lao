@@ -16,7 +16,7 @@ pnpm install
 pnpm dev
 ```
 
-Open http://127.0.0.1:5173, select a directory on the host in the workspace browser modal, and start a session. The dev frontend proxies API requests to the backend at http://127.0.0.1:3000. Both services listen on loopback only.
+Open http://127.0.0.1:5173, select a directory on the host in the workspace browser modal, and start a session. By default, both services listen on loopback only, and the dev frontend proxies API requests to the backend at http://127.0.0.1:3000.
 
 Choose **Use this workspace** to manage tasks before starting a session. In Tasks, create and edit tasks in a modal, delete or reorder them, and manually update task statuses. Done tasks are hidden from the list but remain stored and accessible through the API. Copy a task prompt into the session composer to review or edit it; copying does not send it.
 
@@ -26,17 +26,32 @@ Select **Start queue** in Tasks to run the workspace's open tasks in their saved
 
 The queue locks task editing in that workspace while running. **Stop queue** cancels the current task and closes its session; failures also stop the queue. An interrupted or failed task remains in progress: change its status back to open to retry it. Queue progress survives browser reloads but not a backend restart; no queue resumes automatically. In-progress and done tasks are skipped when starting a queue.
 
-For a built app, run `pnpm build` and `pnpm --filter @lao/backend start`, then open http://127.0.0.1:3000. Run `pnpm typecheck` to check both packages and `pnpm -r test` to run their tests. To run one package's scripts, use `pnpm --filter @lao/frontend <script>` or `pnpm --filter @lao/backend <script>`.
+For a built app using the default configuration, run `pnpm build` and `pnpm --filter @lao/backend start`, then open http://127.0.0.1:3000. Run `pnpm typecheck` to check both packages and `pnpm -r test` to run their tests. To run one package's scripts, use `pnpm --filter @lao/frontend <script>` or `pnpm --filter @lao/backend <script>`.
 
 Sessions start with the Copilot Auto model; you can choose another available model afterward. If Auto is unavailable or cannot be selected, session startup fails with an error. The interface streams Markdown-formatted messages and expandable tool activity, shows agent-provided permission requests and clarification forms, and offers model and mode choices when the CLI supports them. Always review tool requests and mode descriptions: some Copilot modes or existing CLI settings can reduce or disable approvals. Lao does not itself auto-approve requests. Agent activity can consume Copilot usage.
 
 One session can be active at a time. Reloading or disconnecting the browser leaves the session running and restores its in-memory state on reconnect. Stop the session in the UI when finished; stopping the backend ends it and its conversation cannot be restored in Lao. Copilot may manage its own session data separately.
 
-The directory browser and agent run with the backend user's filesystem and process permissions; choosing a directory does not sandbox the agent. This version has no remote access or multi-user authentication. Do not expose the service or its development server to the network.
+The directory browser and agent run with the backend user's filesystem and process permissions; choosing a directory does not sandbox the agent. Lao has no user authentication. Do not expose it to untrusted networks or users.
+
+## Tailscale access
+
+The built app can optionally listen on the server's Tailscale IPv4 address. With MagicDNS enabled, add both values to `packages/backend/.env`:
+
+```dotenv
+TAILSCALE_IP=100.x.y.z
+TAILSCALE_HOSTNAME=my-server.example-tailnet.ts.net
+```
+
+Use the address shown by `tailscale ip -4` and the server's actual MagicDNS name. Run `pnpm build` and `pnpm --filter @lao/backend start`, then open `http://my-server.example-tailnet.ts.net:3000` from an authorized tailnet device (substitute `PORT` if changed). Tailscale must be connected on the server and client. In this mode the backend listens only on that Tailscale address, not loopback; the development frontend remains loopback-only and is not supported for remote access.
+
+Unset both variables to return to the default local development setup. The configured IPv4 address must be in Tailscale's `100.64.0.0/10` range.
+
+Restrict tailnet access to trusted devices and users. Anyone able to reach Lao can operate the agent with the backend user's permissions. Tailscale protects traffic between devices, but Lao itself provides neither authentication nor HTTPS. Host and origin checks remain enabled; use the configured hostname rather than the IP address.
 
 ## Backend configuration
 
-Copy `packages/backend/.env.example` to `packages/backend/.env` and set `DATABASE_URL` to the SQLite database file path. Relative paths are resolved from the backend package directory when using its pnpm scripts. `PORT` defaults to 3000. The backend can start without a database; `DATABASE_URL` is required when opening the database or running Drizzle Kit.
+Copy `packages/backend/.env.example` to `packages/backend/.env` and set `DATABASE_URL` to the SQLite database file path. Relative paths are resolved from the backend package directory when using its pnpm scripts. `PORT` defaults to 3000. `TAILSCALE_IP` and `TAILSCALE_HOSTNAME` are optional and must be set together; without them the backend listens on loopback. The backend can start without a database; `DATABASE_URL` is required when opening the database or running Drizzle Kit.
 
 Define tables in `packages/backend/src/db/schema.ts`, then run `pnpm --filter @lao/backend db:generate` to generate migrations and `pnpm --filter @lao/backend db:migrate` to apply them. SQLite creates the database file when it is first opened.
 

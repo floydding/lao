@@ -12,9 +12,13 @@ import { TaskQueue } from "./queue.js";
 
 const frontend = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
 
-export function createApp(manager: SessionManager, port: number, taskStore = new TaskStore(), queue = new TaskQueue(manager, taskStore)): Hono {
+export function createApp(manager: SessionManager, port: number, taskStore = new TaskStore(), queue = new TaskQueue(manager, taskStore), hostname?: string): Hono {
   const app = new Hono();
   const allowedHosts = new Set([`127.0.0.1:${port}`, "127.0.0.1:5173"]);
+  if (hostname) {
+    allowedHosts.add(`${hostname}:${port}`);
+    if (port === 80) allowedHosts.add(hostname);
+  }
 
   app.use("*", async (c, next) => {
     const host = c.req.header("host");
@@ -81,7 +85,9 @@ export function createApp(manager: SessionManager, port: number, taskStore = new
   app.post("/api/queue", async (c) => {
     const body: unknown = await c.req.json();
     if (!isRecord(body)) throw new TaskError("A directory is required", 400);
-    await queue.start(body.directory);
+    const taskId = body.taskId;
+    if (taskId !== undefined && typeof taskId !== "string") throw new TaskError("Task ID must be a string", 400);
+    await queue.start(body.directory, taskId);
     return c.json(queue.snapshot(), 202);
   });
   app.post("/api/queue/complete", (c) => {

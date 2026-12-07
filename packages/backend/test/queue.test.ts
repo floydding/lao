@@ -83,6 +83,85 @@ test("runs open tasks in order with fresh Plan and Auto sessions and explicit co
   } finally { await close(); }
 });
 
+test("runs only the selected open task and completes without advancing the queue", async () => {
+  const { store, session, queue, request, getSpawnCount, close } = setup();
+  try {
+    const directory = process.cwd();
+    const other = store.create(directory, "other", "other prompt");
+    const selected = store.create(directory, "selected", "selected prompt");
+    const done = store.create(directory, "done", "done prompt", "done");
+    const interrupted = store.create(directory, "interrupted", "interrupted prompt", "in-progress");
+    await session.start(directory);
+    await session.prompt("old conversation");
+    const previousSession = session.snapshot();
+    const previousTasks = store.list(directory);
+    for (const [body, status] of [
+      [{ directory, taskId: 123 }, 400],
+      [{ directory, taskId: "" }, 404],
+      [{ directory, taskId: "missing" }, 404],
+      [{ directory, taskId: done.id }, 409],
+      [{ directory, taskId: interrupted.id }, 409],
+      [{ directory: "/", taskId: other.id }, 404],
+    ] as const) {
+      assert.equal((await request("/api/queue", "POST", body)).status, status);
+      assert.deepEqual(session.snapshot(), previousSession);
+      assert.deepEqual(store.list(directory), previousTasks);
+      assert.equal(queue.snapshot().status, "idle");
+    }
+    const response = await request("/api/queue", "POST", { directory, taskId: selected.id });
+    assert.equal(response.status, 202);
+    await waitFor(queue, (state) => state.current?.id === selected.id && state.phase === "waiting");
+    assert.equal(queue.snapshot().total, 1);
+    assert.equal(session.snapshot().transcript[0].text, "selected prompt");
+    assert.equal(session.snapshot().transcript.some((entry) => entry.text === "old conversation"), false);
+    assert.equal(session.snapshot().configOptions.find((option) => option.id === "model")?.currentValue, "auto");
+    assert.equal(session.snapshot().configOptions.find((option) => option.id === "mode")?.currentValue, "plan");
+    assert.equal(getSpawnCount(), 2);
+    assert.equal(store.get(selected.id).status, "in-progress");
+    assert.equal(store.get(other.id).status, "open");
+    assert.equal((await request("/api/queue", "POST", { directory, taskId: other.id })).status, 409);
+    assert.equal((await request("/api/queue", "POST", { directory })).status, 409);
+    assert.equal(queue.snapshot().current?.id, selected.id);
+    assert.equal((await request(`/api/tasks/${other.id}`, "PATCH", { prompt: "changed" })).status, 409);
+    assert.equal((await request("/api/queue/complete", "POST")).status, 200);
+    assert.equal(queue.snapshot().status, "completed");
+    assert.equal(session.snapshot().status, "ready");
+    assert.equal(store.get(selected.id).status, "done");
+    assert.equal(store.get(other.id).status, "open");
+    assert.equal(store.get(done.id).status, "done");
+    assert.equal(store.get(interrupted.id).status, "in-progress");
+    assert.equal(getSpawnCount(), 2);
+    assert.deepEqual(store.list(directory).map((task) => task.id), previousTasks.map((task) => task.id));
+
+    assert.equal((await request("/api/queue", "POST", { directory, taskId: done.id })).status, 409);
+    assert.equal((await request("/api/queue", "POST", { directory: "/", taskId: other.id })).status, 404);
+  } finally { await close(); }
+});
+
+test("stopping or failing an individual run leaves other tasks untouched", async () => {
+  for (const prompt of ["wait", "prompt-error"]) {
+    const { store, queue, request, close } = setup();
+    try {
+      const directory = process.cwd();
+      const other = store.create(directory, "other", "other prompt");
+      const selected = store.create(directory, "selected", prompt);
+      assert.equal((await request("/api/queue", "POST", { directory, taskId: selected.id })).status, 202);
+      if (prompt === "wait") {
+        await waitFor(queue, (state) => state.phase === "working");
+        assert.equal((await request("/api/queue/complete", "POST")).status, 409);
+        assert.equal((await request("/api/queue", "DELETE")).status, 200);
+        assert.equal(queue.snapshot().status, "idle");
+      } else {
+        await waitFor(queue, (state) => state.status === "failed");
+        assert.match(queue.snapshot().error ?? "", /Prompt failed/);
+      }
+      assert.equal(store.get(selected.id).status, "in-progress");
+      assert.deepEqual(store.get(other.id), other);
+      assert.equal(queue.snapshot().completed, 0);
+    } finally { await close(); }
+  }
+});
+
 test("locks mutations, waits for interaction, stops and leaves the current task in progress", async () => {
   const { store, session, queue, request, close } = setup();
   try {

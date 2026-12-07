@@ -79,9 +79,9 @@ nav { display: grid; gap: 4px; }
 .context-usage label { color: #a4aaa0; font-size: 11px; }
 .context-usage progress { width: 84px; height: 7px; accent-color: #d5ab73; }
 .context-usage span { font-variant-numeric: tabular-nums; }
-.config label { flex-direction: row; align-items: center; flex-wrap: wrap; margin: 0; color: #a4aaa0; font-size: 11px; }
-.config select { padding: 5px 8px; font-size: 12px; }
-.config small { max-width: 300px; }
+.composer-config { display: contents; }
+.composer-config label { flex-direction: row; align-items: center; min-width: 0; margin: 0; color: #a4aaa0; font-size: 11px; }
+.composer-config select { min-width: 0; max-width: 100%; padding: 5px 8px; font-size: 12px; }
 .conversation { flex: 1; min-height: 0; overflow: auto; width: min(100%, 880px); align-self: center; padding: 28px 36px; }
 .conversation-empty { text-align: center; padding: 70px 0; }
 .conversation-empty p { font-size: 13px; color: #979d94; }
@@ -110,7 +110,9 @@ nav { display: grid; gap: 4px; }
 .composer label { font-size: 11px; color: #a9aea5; }
 .composer textarea { display: block; border: 0; padding: 10px 0; background: transparent; min-height: 65px; max-height: 30dvh; font-size: 14px; }
 .composer textarea:focus-visible { outline: none; }
-.composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #a3a99f; font-size: 11px; }
+.composer-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; color: #a3a99f; font-size: 11px; }
+.composer-footer .actions { margin-left: auto; }
+.cancel-prompt svg { display: none; }
 .task-panel .error { margin: 0 0 18px; }
 .task-list { list-style: none; padding: 0; margin: 0; }
 .task-row { display: flex; gap: 16px; padding: 19px 0; border-bottom: 1px solid #30342f; }
@@ -121,6 +123,22 @@ nav { display: grid; gap: 4px; }
 .task-actions { display: flex; gap: 3px; align-items: flex-start; }.task-actions button { padding: 6px; border: 0; background: transparent; color: #a0a69c; }.task-actions button:hover:not(:disabled) { background: #2b2f2a; color: #f1f1ec; }
 .task-empty { text-align: center; color: #a8aea4; padding: 65px 20px; }.task-empty svg { margin: auto; color: #bc9c76; }.task-empty h3 { color: #e1e4dc; }
 @media (max-width: 700px) {
-  .app-shell { display: block; height: auto; min-height: 100dvh; }.sidebar { width: 100%; padding: 14px 16px; border-right: 0; border-bottom: 1px solid #30322f; }.brand { padding: 0 0 14px; }.brand h1 { font-size: 21px; }.sidebar-label, .sidebar-footer { display: none; }.workspace-card { padding: 8px; }.sidebar .full { margin-top: 6px; }.sidebar nav { display: flex; margin-top: 12px; }.nav-item { flex: 1; justify-content: center; gap: 6px; }.pending-indicator { margin-left: 0; font-size: 9px; white-space: nowrap; }.topbar { padding: 16px 20px; min-height: 72px; }.browser, .task-panel { padding: 28px 20px; }.config { padding: 12px 20px; }.conversation { overflow: visible; padding: 20px; }.composer { width: calc(100% - 40px); margin: 0 20px 20px; }.error { margin: 12px 20px; }.task-row { flex-wrap: wrap; row-gap: 6px; }.task-content { flex-basis: calc(100% - 32px); }.task-actions { width: 100%; margin-left: 32px; }.empty { min-height: 360px; }
+  .app-shell { flex-direction: column; height: auto; min-height: 100dvh; }.sidebar { width: 100%; padding: 14px 16px; border-right: 0; border-bottom: 1px solid #30322f; }.brand { padding: 0 0 14px; }.brand h1 { font-size: 21px; }.sidebar-label, .sidebar-footer { display: none; }.workspace-card { padding: 8px; }.sidebar .full { margin-top: 6px; }.sidebar nav { display: flex; margin-top: 12px; }.nav-item { flex: 1; justify-content: center; gap: 6px; }.pending-indicator { margin-left: 0; font-size: 9px; white-space: nowrap; }.main-area { overflow: visible; }.topbar { padding: 16px 20px; min-height: 72px; }.browser, .task-panel { padding: 28px 20px; }.config { padding: 12px 20px; }.conversation { overflow: visible; padding: 20px; }.error { margin: 12px 20px; }.task-row { flex-wrap: wrap; row-gap: 6px; }.task-content { flex-basis: calc(100% - 32px); }.task-actions { width: 100%; margin-left: 32px; }.empty { min-height: 360px; }
+  .session { padding-bottom: var(--composer-height, 0px); }
+  .composer { position: fixed; bottom: 0; left: 0; z-index: 1; width: 100%; margin: 0; padding-bottom: max(14px, env(safe-area-inset-bottom)); border-left: 0; border-right: 0; border-radius: 0; }
+  .composer:focus-within { outline: none; box-shadow: inset 0 2px #d5ab73, inset 0 -2px #d5ab73; }
+  .composer textarea, .composer-config select { font-size: 16px; }
+  .composer-footer { flex-wrap: nowrap; gap: 4px; }
+  .composer-config label, .config-unavailable { flex: 1 1 0; min-width: 0; }
+  .composer-config select { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .config-label, .composer-footer button span { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  .config-unavailable, .composer-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .composer-status { flex: 0 1 42px; min-width: 0; }
+  .composer-footer .actions { flex: none; flex-wrap: nowrap; gap: 4px; }
+  .composer-footer button { width: 36px; padding: 8px; }
+  .cancel-prompt svg { display: block; }
+  .task-form input, .task-form textarea, .task-form select { font-size: 16px; }
+  .modal { width: 100%; height: 100dvh; max-width: 100%; max-height: 100dvh; margin: 0; border: 0; border-radius: 0; }
+  .directories { max-height: none; overflow: visible; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: 0s !important; } }

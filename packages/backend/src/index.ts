@@ -4,6 +4,7 @@ import { createApp } from "./app.js";
 import { SessionManager } from "./session.js";
 import { TaskStore } from "./tasks.js";
 import { TaskQueue } from "./queue.js";
+import { networkConfig } from "./network.js";
 
 const port = Number(process.env.PORT ?? 3000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -13,9 +14,10 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 const manager = new SessionManager();
 const tasks = new TaskStore();
 const queue = new TaskQueue(manager, tasks);
-const app = createApp(manager, port, tasks, queue);
-const server = serve({ fetch: app.fetch, port, hostname: "127.0.0.1" }, (info) => {
-  console.log(`Lao listening on http://127.0.0.1:${info.port}`);
+const network = networkConfig(process.env);
+const app = createApp(manager, port, tasks, queue, network.hostname);
+const server = serve({ fetch: app.fetch, port, hostname: network.address }, (info) => {
+  console.log(`Lao listening on http://${network.hostname ?? network.address}:${info.port}`);
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

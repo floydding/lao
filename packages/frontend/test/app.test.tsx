@@ -8,6 +8,13 @@ Object.defineProperty(globalThis, "navigator", { value: dom.window.navigator });
 dom.window.confirm = () => true;
 dom.window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
 dom.window.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+let mobile = false;
+dom.window.matchMedia = () => ({ matches: mobile }) as MediaQueryList;
+globalThis.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+  unobserve() {}
+};
 const React = await import("react");
 const { act, cleanup, fireEvent, render, waitFor } = await import("@testing-library/react");
 const { App } = await import("../src/App");
@@ -28,9 +35,11 @@ Object.defineProperty(globalThis, "EventSource", { value: FakeEventSource });
 const requests: Array<{ url: string; method: string; body: string | undefined }> = [];
 let taskHandler: ((url: string, method: string, body: string | undefined) => Response) | null = null;
 let directoryHandler: ((url: string) => Response) | null = null;
+let queueHandler: (() => Response | Promise<Response>) | null = null;
 globalThis.fetch = async (input, init) => {
   const url = String(input);
   requests.push({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : undefined });
+  if (url === "/api/queue" && init?.method === "POST" && queueHandler) return queueHandler();
   if (url.startsWith("/api/tasks") && taskHandler) return taskHandler(url, init?.method ?? "GET", typeof init?.body === "string" ? init.body : undefined);
   if (url.startsWith("/api/directories") && directoryHandler) return directoryHandler(url);
   return new Response(JSON.stringify(url.startsWith("/api/directories")
@@ -44,8 +53,10 @@ afterEach(() => {
   requests.length = 0;
   taskHandler = null;
   directoryHandler = null;
+  queueHandler = null;
   dom.window.localStorage.clear();
   dom.window.confirm = () => true;
+  mobile = false;
 });
 
 test("persists a selected workspace and restores it after reload", async () => {
@@ -168,6 +179,7 @@ test("creates and deletes tasks and surfaces database errors", async () => {
   fireEvent.click(ui.getByText("New task"));
   const newDialog = ui.getByRole("dialog", { name: "New task" });
   assert.equal(newDialog.hasAttribute("open"), true);
+  assert.equal(ui.queryByLabelText("Status"), null);
   assert.equal((ui.getByRole("button", { name: "Save task" }) as HTMLButtonElement).disabled, true);
   fireEvent(newDialog, new dom.window.Event("cancel", { bubbles: true, cancelable: true }));
   assert.equal(ui.queryByRole("dialog"), null);
@@ -176,6 +188,7 @@ test("creates and deletes tasks and surfaces database errors", async () => {
   fireEvent.change(ui.getByLabelText("Prompt"), { target: { value: "Find the cause" } });
   fireEvent.click(ui.getByText("Save task"));
   await ui.findByText("Fix bug");
+  assert.ok(requests.some((entry) => entry.method === "POST" && entry.body === '{"directory":"/workspace","name":"Fix bug","prompt":"Find the cause","status":"open"}'));
   assert.equal(ui.queryByRole("dialog"), null);
   fireEvent.click(ui.getByRole("button", { name: "Delete Fix bug" }));
   await ui.findByText("No tasks yet");
@@ -194,6 +207,7 @@ test("creates and deletes tasks and surfaces database errors", async () => {
   assert.ok(requests.some((entry) => entry.method === "PATCH" && entry.body?.includes('"status":"done"')));
   taskHandler = () => new Response(JSON.stringify({ error: "Task database is unavailable" }), { status: 503 });
   fireEvent.click(ui.getByText("New task"));
+  assert.equal(ui.queryByLabelText("Status"), null);
   fireEvent.change(ui.getByLabelText("Name"), { target: { value: "Retry" } });
   fireEvent.change(ui.getByLabelText("Prompt"), { target: { value: "Try again" } });
   fireEvent.click(ui.getByText("Save task"));
@@ -222,6 +236,7 @@ test("starts and controls a queue while protecting task edits", async () => {
   fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
   assert.equal((await ui.findByRole("button", { name: "Edit First task" }) as HTMLButtonElement).disabled, true);
   assert.equal((ui.getByRole("button", { name: "Start queue" }) as HTMLButtonElement).disabled, true);
+  assert.equal((ui.getByRole("button", { name: "Run First task" }) as HTMLButtonElement).disabled, true);
   await act(() => FakeEventSource.current.queue({ ...queue, revision: 2 }));
   assert.ok(ui.getByRole("heading", { name: "Tasks", level: 2 }));
   fireEvent.click(ui.getByRole("button", { name: "Complete task" }));
@@ -234,16 +249,81 @@ test("starts and controls a queue while protecting task edits", async () => {
   assert.match(ui.getByRole("alert").textContent ?? "", /Agent failed/);
 });
 
+test("runs an open task individually from its row", async () => {
+  const tasks = [
+    { id: "one", directory: "/workspace", name: "First task", prompt: "Do the first thing", order: 0, status: "open" },
+    { id: "two", directory: "/workspace", name: "Second task", prompt: "Do the next thing", order: 1, status: "open" },
+    { id: "done", directory: "/workspace", name: "Completed task", prompt: "Finished", order: 2, status: "done" },
+    { id: "working", directory: "/workspace", name: "Interrupted task", prompt: "Retry later", order: 3, status: "in-progress" },
+  ];
+  taskHandler = () => new Response(JSON.stringify(tasks), { status: 200 });
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
+  await ui.findByText("First task");
+  assert.equal(ui.queryByRole("button", { name: "Run Completed task" }), null);
+  assert.equal((ui.getByRole("button", { name: "Run First task" }) as HTMLButtonElement).disabled, true);
+  await act(() => FakeEventSource.current.onopen?.());
+  assert.equal((ui.getByRole("button", { name: "Run Interrupted task" }) as HTMLButtonElement).disabled, true);
+  fireEvent.click(ui.getByRole("button", { name: "Run First task" }));
+  await waitFor(() => assert.ok(requests.some((entry) =>
+    entry.url === "/api/queue" && entry.method === "POST" &&
+    entry.body === '{"directory":"/workspace","taskId":"one"}')));
+  const queue = { revision: 1, status: "running", directory: "/workspace", current: { id: "one", name: "First task" }, phase: "waiting", completed: 0, total: 1, error: null };
+  await act(() => {
+    FakeEventSource.current.state({ status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null, transcript: [], configOptions: [], modes: null, interactions: [] });
+    FakeEventSource.current.queue(queue);
+  });
+  assert.ok(ui.getByRole("heading", { name: "Session", level: 2 }));
+  fireEvent.click(ui.getByRole("button", { name: "Complete task" }));
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/queue/complete")));
+  tasks[0].status = "done";
+  await act(() => FakeEventSource.current.queue({ ...queue, revision: 2, status: "completed", phase: null, completed: 1 }));
+  assert.equal(ui.queryByRole("button", { name: "Complete task" }), null);
+  fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
+  await waitFor(() => assert.equal(ui.queryByRole("button", { name: "Run First task" }), null));
+  assert.equal((ui.getByRole("button", { name: "Run Second task" }) as HTMLButtonElement).disabled, false);
+});
+
+test("blocks duplicate task runs while pending and surfaces execution errors", async () => {
+  taskHandler = () => new Response(JSON.stringify([
+    { id: "one", directory: "/workspace", name: "First task", prompt: "Work", order: 0, status: "open" },
+  ]), { status: 200 });
+  let finish!: (response: Response) => void;
+  queueHandler = () => new Promise<Response>((resolve) => { finish = resolve; });
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  await act(() => FakeEventSource.current.onopen?.());
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
+  const run = await ui.findByRole("button", { name: "Run First task" }) as HTMLButtonElement;
+  fireEvent.click(run);
+  assert.equal(run.disabled, true);
+  assert.equal((ui.getByRole("button", { name: "Start queue" }) as HTMLButtonElement).disabled, true);
+  fireEvent.click(run);
+  assert.equal(requests.filter((entry) => entry.url === "/api/queue").length, 1);
+  await act(() => finish(new Response(JSON.stringify({ error: "Task is not open" }), { status: 409 })));
+  assert.match(ui.getByRole("alert").textContent ?? "", /Task is not open/);
+  assert.equal(run.disabled, false);
+  assert.ok(ui.getByRole("heading", { name: "Tasks", level: 2 }));
+});
+
 test("renders agent markdown safely and exposes tool details", async () => {
   const ui = render(<App />);
   await ui.findByText("/workspace");
   await act(() => FakeEventSource.current.state({
     status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null,
-    transcript: [{ kind: "agent", text: "**Important**\n\n<script>alert(1)</script>" }, { kind: "tool", text: JSON.stringify({ title: "Read file", status: "completed", rawInput: { path: "src/app.ts" } }) }],
+    transcript: [{ kind: "agent", text: "**Important**\n\n[Documentation](https://example.com \"Reference\")\n\n<script>alert(1)</script>" }, { kind: "tool", text: JSON.stringify({ title: "Read file", status: "completed", rawInput: { path: "src/app.ts" } }) }],
     configOptions: [], modes: null, interactions: [],
   }));
   assert.equal(ui.getByText("Important").tagName, "STRONG");
   assert.equal(ui.container.querySelector("script"), null);
+  const link = ui.getByRole("link", { name: "Documentation" });
+  assert.equal(link.getAttribute("href"), "https://example.com");
+  assert.equal(link.getAttribute("title"), "Reference");
+  assert.equal(link.getAttribute("target"), "_blank");
+  assert.equal(link.getAttribute("rel"), "noopener noreferrer");
   fireEvent.click(ui.getByText("Read file"));
   assert.ok(ui.getByText(/src\/app.ts/));
 });
@@ -280,17 +360,71 @@ test("changes modern and legacy modes without confirmation", async () => {
   await act(() => {
     FakeEventSource.current.onopen?.();
     FakeEventSource.current.state({
-      ...base, modes: null, configOptions: [{ id: "mode", type: "select", category: "mode", name: "Mode", currentValue: "ask", options: [{ value: "ask", name: "Ask" }, { value: "plan", name: "Plan" }] }],
+      ...base, modes: null, configOptions: [
+        { id: "mode", type: "select", category: "mode", name: "Mode", currentValue: "ask", options: [{ value: "ask", name: "Ask" }, { value: "plan", name: "Plan" }] },
+        { id: "model", type: "select", category: "model", name: "Model", currentValue: "auto", options: [{ value: "auto", name: "Auto" }] },
+      ],
     });
   });
+  const composer = ui.getByLabelText("Message Copilot").closest("form");
+  assert.ok(composer?.contains(ui.getByLabelText("Mode")));
+  assert.ok(composer?.contains(ui.getByLabelText("Model")));
+  const footer = ui.getByRole("button", { name: "Send" }).closest(".composer-footer");
+  assert.ok(footer?.contains(ui.getByLabelText("Mode")));
+  assert.ok(footer?.contains(ui.getByLabelText("Model")));
   fireEvent.change(ui.getByLabelText("Mode"), { target: { value: "plan" } });
   await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/config" && entry.body === '{"id":"mode","value":"plan"}')));
   await act(() => FakeEventSource.current.state({
     ...base, configOptions: [], modes: { currentModeId: "ask", availableModes: [{ id: "ask", name: "Ask" }, { id: "plan", name: "Plan" }] },
   }));
+  assert.ok(composer?.contains(ui.getByLabelText("Mode")));
   fireEvent.change(ui.getByLabelText("Mode"), { target: { value: "plan" } });
   await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/config" && entry.body === '{"id":"legacy-mode","value":"plan"}')));
   assert.equal(confirmations, 0);
+});
+
+test("follows mobile conversation updates only while near the bottom", async () => {
+  mobile = true;
+  let scrolls = 0;
+  const originalScrollTo = dom.window.scrollTo;
+  dom.window.scrollTo = () => { scrolls++; };
+  Object.defineProperty(dom.window.document.documentElement, "scrollHeight", { configurable: true, value: 2000 });
+  Object.defineProperty(dom.window, "scrollY", { configurable: true, value: 0 });
+  try {
+    const ui = render(<App />);
+    await ui.findByText("/workspace");
+    const base = { status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null, interactions: [], configOptions: [], modes: null };
+    await act(() => FakeEventSource.current.state({ ...base, transcript: [] }));
+    assert.ok(scrolls > 0);
+    fireEvent.scroll(dom.window);
+    const previous = scrolls;
+    await act(() => FakeEventSource.current.state({ ...base, transcript: [{ kind: "agent", text: "First" }] }));
+    assert.equal(scrolls, previous);
+    Object.defineProperty(dom.window, "scrollY", { configurable: true, value: 2000 });
+    fireEvent.scroll(dom.window);
+    await act(() => FakeEventSource.current.state({ ...base, transcript: [{ kind: "agent", text: "Second" }] }));
+    assert.ok(scrolls > previous);
+  } finally {
+    dom.window.scrollTo = originalScrollTo;
+    Reflect.deleteProperty(dom.window.document.documentElement, "scrollHeight");
+    Reflect.deleteProperty(dom.window, "scrollY");
+  }
+});
+
+test("keeps running composer actions accessible", async () => {
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  await act(() => {
+    FakeEventSource.current.onopen?.();
+    FakeEventSource.current.state({
+      status: "ready", cwd: "/workspace", error: null, promptPending: true, foreground: "Running a long operation",
+      transcript: [], interactions: [], configOptions: [], modes: null,
+    });
+  });
+  assert.equal(ui.getByText("Working: Running a long operation").getAttribute("role"), "status");
+  assert.equal((ui.getByRole("button", { name: "Send" }) as HTMLButtonElement).disabled, true);
+  fireEvent.click(ui.getByRole("button", { name: "Cancel prompt" }));
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/cancel")));
 });
 
 test("restores pending permission and submits the selected option", async () => {

@@ -58,11 +58,19 @@ export class TaskQueue {
     return this.isActive() && this.state.directory === directory;
   }
 
-  async start(cwd: unknown): Promise<void> {
+  async start(cwd: unknown, taskId?: string): Promise<void> {
     const directory = await canonicalDirectory(cwd);
     if (this.isActive()) throw new TaskError("A task queue is already running", 409);
     if (this.manager.snapshot().status === "stopping") throw new TaskError("The session is stopping; try again", 409);
-    const tasks = this.store.list(directory).filter((task) => task.status === "open");
+    let tasks: ReturnType<TaskStore["list"]>;
+    if (taskId === undefined) {
+      tasks = this.store.list(directory).filter((task) => task.status === "open");
+    } else {
+      const task = this.store.get(taskId);
+      if (task.directory !== directory) throw new TaskError("Task not found in this workspace", 404);
+      if (task.status !== "open") throw new TaskError("Task is not open", 409);
+      tasks = [task];
+    }
     if (!tasks.length) throw new TaskError("There are no open tasks in this workspace", 400);
     this.tasks = tasks.map(({ id, name, prompt }) => ({ id, name, prompt }));
     this.state = {

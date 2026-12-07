@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, type FormEvent } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import { FolderOpen, MessageSquare, ListTodo, Square, Send } from "lucide-react";
 import type { SessionState } from "../../backend/src/session";
@@ -38,6 +38,7 @@ export function App() {
   const [browsing, setBrowsing] = useState(!savedWorkspace.path);
   const [view, setView] = useState<"conversation" | "tasks">("conversation");
   const conversationRef = useRef<HTMLElement>(null);
+  const composerRef = useRef<HTMLFormElement>(null);
   const browserRef = useRef<HTMLDialogElement>(null);
   const failedBrowsePath = useRef<string | undefined>(undefined);
   const followConversation = useRef(true);
@@ -90,8 +91,40 @@ export function App() {
 
   useEffect(() => {
     const element = conversationRef.current;
-    if (element && followConversation.current) element.scrollTop = element.scrollHeight;
+    if (!element || !followConversation.current) return;
+    if (window.matchMedia("(max-width: 700px)").matches) {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    } else {
+      element.scrollTop = element.scrollHeight;
+    }
   }, [state?.transcript, state?.interactions, view]);
+
+  useEffect(() => {
+    function onScroll() {
+      if (window.matchMedia("(max-width: 700px)").matches && conversationRef.current) {
+        followConversation.current = document.documentElement.scrollHeight - window.scrollY - window.innerHeight < 80;
+      }
+    }
+    window.addEventListener("scroll", onScroll);
+    return () => window.removeEventListener("scroll", onScroll);
+  }, []);
+
+  useLayoutEffect(() => {
+    const composer = composerRef.current;
+    const session = composer?.parentElement;
+    if (!composer || !session) return;
+    function updateHeight() {
+      if (!composer || !session) return;
+      session.style.setProperty("--composer-height", `${composer.getBoundingClientRect().height}px`);
+    }
+    updateHeight();
+    const observer = new ResizeObserver(updateHeight);
+    observer.observe(composer);
+    return () => {
+      observer.disconnect();
+      session.style.removeProperty("--composer-height");
+    };
+  }, [state?.status, view]);
 
   useEffect(() => {
     if (!showBrowser) return;
@@ -162,7 +195,7 @@ export function App() {
           <div className="actions"><button className="primary" disabled={busy || !connected || queue.phase !== "waiting" || state?.status !== "ready" || state.promptPending || state.interactions.length > 0} onClick={() => void action("/api/queue/complete")}>Complete task</button>
             <button className="secondary" disabled={busy || !connected || queue.status !== "running"} onClick={() => void action("/api/queue", "DELETE")}>Stop queue</button></div>
         </section>}
-        {view === "tasks" && (selectedWorkspace ? <TaskPanel key={selectedWorkspace} directory={selectedWorkspace} queueActive={queueActive} connected={connected} queueRevision={queue?.revision ?? 0} startQueue={() => { void action("/api/queue", "POST", { directory: selectedWorkspace }); }} copyPrompt={(text) => {
+        {view === "tasks" && (selectedWorkspace ? <TaskPanel key={selectedWorkspace} directory={selectedWorkspace} queueActive={queueActive} connected={connected} actionBusy={busy} queueRevision={queue?.revision ?? 0} startQueue={() => { void action("/api/queue", "POST", { directory: selectedWorkspace }); }} runTask={(taskId) => { void action("/api/queue", "POST", { directory: selectedWorkspace, taskId }); }} copyPrompt={(text) => {
           if (prompt.trim() && !window.confirm("Replace your current draft with this task prompt?")) return;
           setPrompt(text); setView("conversation");
         }} /> : <div className="empty"><h3>Select a workspace first</h3><p>Tasks are stored per local directory.</p><button className="primary" onClick={() => setBrowsing(true)}>Choose a workspace</button></div>)}
@@ -175,15 +208,17 @@ export function App() {
                 if (selectedWorkspace) void action("/api/session", "POST", { cwd: selectedWorkspace });
               }}>Start session</button></div>
           ) : <div className="session">
-            <ConfigControls state={state} disabled={busy || !connected || (queueActive && queue.phase === "starting")} change={(id, value) => void action("/api/config", "POST", { id, value })} />
+            <SessionInfo state={state} />
             <section ref={conversationRef} onScroll={(event) => {
               const element = event.currentTarget;
-              followConversation.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+              if (!window.matchMedia("(max-width: 700px)").matches) {
+                followConversation.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+              }
             }} className="conversation" aria-label="Conversation" aria-live="polite">
               {state.transcript.length === 0 && <div className="conversation-empty"><h3>What would you like to work on?</h3><p>Ask a question or describe a task to get started.</p></div>}
               {state.transcript.map((entry, index) => entry.kind === "tool" ? <ToolActivity key={index} text={entry.text} /> : (
                 <article key={index} className={`message ${entry.kind}`}><strong>{entry.kind === "user" ? "You" : "Copilot"}</strong>
-                  {entry.kind === "agent" ? <div className="markdown"><ReactMarkdown>{entry.text}</ReactMarkdown></div> : <p className="user-text">{entry.text}</p>}
+                  {entry.kind === "agent" ? <div className="markdown"><ReactMarkdown components={{ a: ({ node: _node, ...props }) => <a {...props} target="_blank" rel="noopener noreferrer" /> }}>{entry.text}</ReactMarkdown></div> : <p className="user-text">{entry.text}</p>}
                 </article>
               ))}
               {state.interactions.map((interaction) => interaction.kind === "permission" ? (
@@ -195,12 +230,14 @@ export function App() {
                 </section>
               ) : <Clarification key={interaction.id} interaction={interaction} disabled={busy || !connected} submit={(value) => void action("/api/interaction", "POST", { id: interaction.id, value })} />)}
             </section>
-            <form className="composer" onSubmit={(event) => void sendPrompt(event)}>
+            <form ref={composerRef} className="composer" onSubmit={(event) => void sendPrompt(event)}>
               <label htmlFor="prompt">Message Copilot</label>
               <textarea id="prompt" placeholder="Ask Copilot to work on something…" value={prompt} onChange={(event) => setPrompt(event.target.value)} disabled={busy || !connected || state.promptPending || (queueActive && queue.phase !== "waiting")} rows={3} />
-              <div className="composer-footer"><span role="status">{state.promptPending ? `Working${state.foreground ? `: ${state.foreground}` : "…"}` : "Ready"}</span><div className="actions">
-                {state.promptPending && !queueActive && <button className="secondary" type="button" disabled={busy || !connected} onClick={() => void action("/api/cancel")}>Cancel prompt</button>}
-                <button className="primary" type="submit" disabled={busy || !connected || state.promptPending || !prompt.trim() || (queueActive && queue.phase !== "waiting")}><Send size={15} /> Send</button>
+              <div className="composer-footer">
+                <ConfigControls state={state} disabled={busy || !connected || (queueActive && queue.phase === "starting")} change={(id, value) => void action("/api/config", "POST", { id, value })} />
+                <span className="composer-status" role="status">{state.promptPending ? `Working${state.foreground ? `: ${state.foreground}` : "…"}` : "Ready"}</span><div className="actions">
+                {state.promptPending && !queueActive && <button className="secondary cancel-prompt" type="button" disabled={busy || !connected} onClick={() => void action("/api/cancel")}><Square size={15} aria-hidden="true" /><span>Cancel prompt</span></button>}
+                <button className="primary send-prompt" type="submit" disabled={busy || !connected || state.promptPending || !prompt.trim() || (queueActive && queue.phase !== "waiting")}><Send size={15} aria-hidden="true" /><span>Send</span></button>
               </div></div>
             </form>
           </div>}
@@ -241,6 +278,34 @@ function ToolActivity({ text }: { text: string }) {
 function ConfigControls({ state, disabled, change }: { state: SessionState; disabled: boolean; change: (id: string, value: string) => void }) {
   const options = state.configOptions.filter((option) => option.type === "select" && (option.category === "model" || option.category === "mode"));
   const legacyMode = !options.some((option) => option.category === "mode") ? state.modes : null;
+  return <div className="composer-config">
+    {options.map((option) => {
+      if (option.type !== "select") return null;
+      const values = option.options.flatMap((entry) => "options" in entry ? entry.options : [entry]);
+      const description = values.find((entry) => entry.value === option.currentValue)?.description ?? undefined;
+      return <label key={option.id}><span className="config-label">{option.name}</span>
+        <select value={option.currentValue} disabled={disabled} title={description} aria-description={description} onChange={(event) => {
+          const value = event.target.value;
+          const selected = values.find((entry) => entry.value === value);
+          if (option.category === "mode" || window.confirm(`Change ${option.name} to ${selected?.name ?? value}? ${selected?.description ?? ""}`)) change(option.id, value);
+        }}>
+          {values.map((entry, index) => <option key={`${entry.value}-${index}`} value={entry.value}>{entry.name}</option>)}
+        </select>
+      </label>;
+    })}
+    {legacyMode && <label><span className="config-label">Mode</span>
+      <select value={legacyMode.currentModeId} disabled={disabled} onChange={(event) => {
+        change("legacy-mode", event.target.value);
+      }}>
+        {legacyMode.availableModes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
+      </select>
+    </label>}
+    {!options.some((option) => option.category === "model") && <span className="config-unavailable">Model selection unavailable</span>}
+    {!options.some((option) => option.category === "mode") && !legacyMode && <span className="config-unavailable">Mode selection unavailable</span>}
+  </div>;
+}
+
+function SessionInfo({ state }: { state: SessionState }) {
   const permissions = state.configOptions.find((option) => option.type === "select" && option.category === "permissions");
   const model = state.configOptions.find((option) => option.type === "select" && option.category === "model");
   const selectedModel = model?.type === "select"
@@ -248,29 +313,6 @@ function ConfigControls({ state, disabled, change }: { state: SessionState; disa
     : null;
   return <section className="config">
     {selectedModel && <span className="session-model">Model selected: {selectedModel}</span>}
-    {options.map((option) => {
-      if (option.type !== "select") return null;
-      const values = option.options.flatMap((entry) => "options" in entry ? entry.options : [entry]);
-      return <label key={option.id}>{option.name}
-        <select value={option.currentValue} disabled={disabled} onChange={(event) => {
-          const value = event.target.value;
-          const selected = values.find((entry) => entry.value === value);
-          if (option.category === "mode" || window.confirm(`Change ${option.name} to ${selected?.name ?? value}? ${selected?.description ?? ""}`)) change(option.id, value);
-        }}>
-          {values.map((entry, index) => <option key={`${entry.value}-${index}`} value={entry.value}>{entry.name}</option>)}
-        </select>
-        <small>{values.find((entry) => entry.value === option.currentValue)?.description}</small>
-      </label>;
-    })}
-    {legacyMode && <label>Mode
-      <select value={legacyMode.currentModeId} disabled={disabled} onChange={(event) => {
-        change("legacy-mode", event.target.value);
-      }}>
-        {legacyMode.availableModes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
-      </select>
-    </label>}
-    {!options.some((option) => option.category === "model") && <span>Model selection unavailable</span>}
-    {!options.some((option) => option.category === "mode") && !legacyMode && <span>Mode selection unavailable</span>}
     {permissions?.type === "select" && <span>CLI permissions: {permissions.options.flatMap((entry) => "options" in entry ? entry.options : [entry]).find((entry) => entry.value === permissions.currentValue)?.name ?? permissions.currentValue}</span>}
     {state.contextUsage && state.contextUsage.size > 0 && <div className="context-usage">
       <label htmlFor="context-usage">Context</label>

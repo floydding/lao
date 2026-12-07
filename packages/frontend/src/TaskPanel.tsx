@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowDown, ArrowUp, ListTodo, Pencil, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, ListTodo, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import { request } from "./api";
 
 type Task = { id: string; directory: string; name: string; prompt: string; order: number; status: "open" | "in-progress" | "done" };
 
-export function TaskPanel({ directory, copyPrompt, queueActive, connected, queueRevision, startQueue }: {
+export function TaskPanel({ directory, copyPrompt, queueActive, connected, queueRevision, startQueue, runTask, actionBusy }: {
   directory: string; copyPrompt: (text: string) => void; queueActive: boolean;
   connected: boolean; queueRevision: number; startQueue: () => void;
+  runTask: (taskId: string) => void; actionBusy: boolean;
 }) {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
@@ -66,7 +67,7 @@ export function TaskPanel({ directory, copyPrompt, queueActive, connected, queue
     event.preventDefault();
     if (!editing) return;
     const success = editing === "new"
-      ? await mutate("/api/tasks", "POST", { directory, name, prompt, status })
+      ? await mutate("/api/tasks", "POST", { directory, name, prompt, status: "open" })
       : await mutate(`/api/tasks/${editing.id}`, "PATCH", { name, prompt, status });
     if (success) setEditing(null);
   }
@@ -82,10 +83,10 @@ export function TaskPanel({ directory, copyPrompt, queueActive, connected, queue
   }
 
   return <section className="task-panel">
-    <div className="section-heading"><div><span className="eyebrow">YOUR WORK</span><h3>Tasks</h3><p>Run open tasks in order, or manage their statuses manually.</p></div>
-      <div className="actions"><button className="secondary" disabled={busy || loading || queueActive || !connected || !tasks.some((task) => task.status === "open")} onClick={startQueue}>Start queue</button>
+    <div className="section-heading"><div><span className="eyebrow">YOUR WORK</span><h3>Tasks</h3><p>Run open tasks in order or individually, or manage their statuses manually.</p></div>
+      <div className="actions"><button className="secondary" disabled={busy || actionBusy || loading || queueActive || !connected || !tasks.some((task) => task.status === "open")} onClick={startQueue}>Start queue</button>
       <button className="primary" disabled={busy || loading || queueActive} onClick={() => edit("new")}><Plus size={16} /> New task</button></div></div>
-    <p className="notice">Starting the queue immediately replaces the current session. Each task starts a fresh Plan-mode session; completing it replaces that session with the next.</p>
+    <p className="notice">Running a task or starting the queue immediately replaces the current session with a fresh Auto-model, Plan-mode session. Complete a single task explicitly to finish its run; completing a queued task starts the next task.</p>
     {error && !editing && <div role="alert" className="error">{error} <button className="text-button" onClick={() => { setError(""); setReload((value) => value + 1); }}>Retry</button></div>}
     {editing && <dialog ref={formRef} className="modal task-modal" aria-labelledby="task-form-title" onCancel={(event) => { event.preventDefault(); if (!busy) setEditing(null); }}>
       <form className="task-form" onSubmit={(event) => void save(event)}>
@@ -93,7 +94,7 @@ export function TaskPanel({ directory, copyPrompt, queueActive, connected, queue
         {error && <div role="alert" className="error">{error}</div>}
         <label>Name<input required value={name} onChange={(event) => setName(event.target.value)} /></label>
         <label>Prompt<textarea required rows={4} value={prompt} onChange={(event) => setPrompt(event.target.value)} /></label>
-        <label>Status<select value={status} onChange={(event) => setStatus(event.target.value as Task["status"])}><option value="open">Open</option><option value="in-progress">In progress</option><option value="done">Done</option></select></label>
+        {editing !== "new" && <label>Status<select value={status} onChange={(event) => setStatus(event.target.value as Task["status"])}><option value="open">Open</option><option value="in-progress">In progress</option><option value="done">Done</option></select></label>}
         <div className="actions"><button type="button" className="secondary" disabled={busy} onClick={() => setEditing(null)}>Cancel</button><button className="primary" disabled={busy || queueActive || !name.trim() || !prompt.trim()}>Save task</button></div>
       </form>
     </dialog>}
@@ -103,6 +104,7 @@ export function TaskPanel({ directory, copyPrompt, queueActive, connected, queue
         <div className="task-content"><div className="task-title"><strong>{task.name}</strong><span className={`task-status ${task.status}`}>{task.status === "in-progress" ? "In progress" : "Open"}</span></div><p>{task.prompt}</p>
           <button className="text-button" disabled={busy || loading} onClick={() => copyPrompt(task.prompt)}>Copy prompt to session</button></div>
         <div className="task-actions">
+          <button aria-label={`Run ${task.name}`} title="Run task" disabled={busy || actionBusy || loading || queueActive || !connected || task.status !== "open"} onClick={() => runTask(task.id)}><Play size={16} /></button>
           <button aria-label={`Move ${task.name} up`} title="Move up" disabled={busy || loading || queueActive || index === 0} onClick={() => move(index, -1)}><ArrowUp size={16} /></button>
           <button aria-label={`Move ${task.name} down`} title="Move down" disabled={busy || loading || queueActive || index === visibleTasks.length - 1} onClick={() => move(index, 1)}><ArrowDown size={16} /></button>
           <button aria-label={`Edit ${task.name}`} title="Edit" disabled={busy || loading || queueActive} onClick={() => edit(task)}><Pencil size={16} /></button>

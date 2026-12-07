@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { SessionManager, type SessionState } from "../src/session.js";
 import { createApp } from "../src/app.js";
+import { networkConfig } from "../src/network.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-agent.mjs", import.meta.url));
 const manager = (scenario?: string) => new SessionManager(() => spawn(process.execPath, scenario ? [fixture, scenario] : [fixture], { stdio: "pipe" }));
@@ -168,6 +169,27 @@ test("validates API origin, host, and directory paths", async () => {
   assert.equal(invalid.status, 400);
   const directories = await app.request(`/api/directories?path=${encodeURIComponent(process.cwd())}`, { headers });
   assert.equal(directories.status, 200);
+});
+
+test("enables only the configured Tailscale host and preserves origin protection", async () => {
+  assert.deepEqual(networkConfig({}), { address: "127.0.0.1" });
+  assert.throws(() => networkConfig({ TAILSCALE_IP: "100.64.0.1" }), /must both be set/);
+  assert.throws(() => networkConfig({ TAILSCALE_IP: "0.0.0.0", TAILSCALE_HOSTNAME: "server.tail.ts.net" }), /Tailscale IPv4/);
+  assert.throws(() => networkConfig({ TAILSCALE_IP: "100.64.0.1", TAILSCALE_HOSTNAME: "*.tail.ts.net" }), /DNS hostname/);
+  const network = networkConfig({ TAILSCALE_IP: "100.64.0.1", TAILSCALE_HOSTNAME: "Server.Tail.ts.net" });
+  assert.deepEqual(network, { address: "100.64.0.1", hostname: "server.tail.ts.net" });
+  const app = createApp(manager(), 3000, undefined, undefined, network.hostname);
+  const host = "server.tail.ts.net:3000";
+  assert.equal((await app.request("/api/state", { headers: { host } })).status, 200);
+  assert.equal((await createApp(manager(), 3000).request("/api/state", { headers: { host } })).status, 403);
+  assert.equal((await app.request("/api/state", { headers: { host: "other.tail.ts.net:3000" } })).status, 403);
+  assert.equal((await app.request("/api/state", { headers: { host, origin: "http://evil.example" } })).status, 403);
+  const headers = { host, origin: `http://${host}`, "content-type": "application/json" };
+  assert.equal((await app.request("/api/session", { method: "POST", headers, body: "{}" })).status, 400);
+  assert.equal((await app.request("/api/session", { method: "POST", headers: { ...headers, origin: "" }, body: "{}" })).status, 403);
+  assert.equal((await app.request("/api/session", { method: "POST", headers: { ...headers, origin: "http://evil.example" }, body: "{}" })).status, 403);
+  const defaultPortApp = createApp(manager(), 80, undefined, undefined, network.hostname);
+  assert.equal((await defaultPortApp.request("/api/state", { headers: { host: "server.tail.ts.net", origin: "http://server.tail.ts.net" } })).status, 200);
 });
 
 test("event stream provides a fresh snapshot after reconnect", async () => {
