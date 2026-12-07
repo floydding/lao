@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, ListTodo, Pencil, Play, Plus, Trash2 } from "lucide
 import ReactMarkdown from "react-markdown";
 import { request } from "./api";
 import { TaskPromptEditor } from "./TaskPromptEditor";
+import { GitHubIssueImport } from "./GitHubIssueImport";
 
 type Task = { id: string; directory: string; name: string; prompt: string; order: number; status: "open" | "in-progress" | "done" };
 
@@ -89,6 +90,7 @@ export function TaskPanel({ directory, queueActive, connected, queueRevision, st
   return <section className="task-panel">
     <div className="section-heading"><div><span className="eyebrow">YOUR WORK</span><h3>Tasks</h3><p>Run open tasks in order or individually, or manage their statuses manually.</p></div>
       <div className="actions"><button className="secondary" disabled={busy || actionBusy || loading || queueActive || !connected || !tasks.some((task) => task.status === "open")} onClick={startQueue}>Start queue</button>
+      <GitHubIssueImport directory={directory} disabled={busy || loading || queueActive} imported={() => setReload((value) => value + 1)} />
       <button className="primary" disabled={busy || loading || queueActive} onClick={() => edit("new")}><Plus size={16} /> New task</button></div></div>
     <p className="notice">Running a task or starting the queue immediately replaces the current session with a fresh Auto-model, Plan-mode session. Complete a single task explicitly to finish its run; completing a queued task starts the next task.</p>
     {error && !editing && <div role="alert" className="error">{error} <button className="text-button" onClick={() => { setError(""); setReload((value) => value + 1); }}>Retry</button></div>}

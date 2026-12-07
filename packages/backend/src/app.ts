@@ -9,6 +9,7 @@ import { SessionManager } from "./session.js";
 import { taskRoutes } from "./task-routes.js";
 import { TaskError, TaskStore } from "./tasks.js";
 import { TaskQueue } from "./queue.js";
+import { githubRoutes } from "./github.js";
 
 const frontend = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
 
@@ -38,11 +39,11 @@ export function createApp(manager: SessionManager, port: number, taskStore = new
     console.error("Request failed:", error);
     if (error instanceof TaskError) return c.json({ error: error.message }, error.status);
     const cause = error.cause instanceof Error ? error.cause : error;
-    if ((c.req.path.startsWith("/api/tasks") || c.req.path.startsWith("/api/queue")) &&
+    if ((c.req.path.startsWith("/api/tasks") || c.req.path.startsWith("/api/queue") || c.req.path === "/api/github/import") &&
         cause.message.includes("no such table: tasks")) {
       return c.json({ error: "Task database is not migrated; run db:migrate" }, 503);
     }
-    if (c.req.path.startsWith("/api/tasks")) {
+    if (c.req.path.startsWith("/api/tasks") || c.req.path === "/api/github/import") {
       return c.json({ error: "Task database request failed" }, 500);
     }
     return c.json({ error: error.message }, 400);
@@ -99,6 +100,7 @@ export function createApp(manager: SessionManager, port: number, taskStore = new
     return c.json(queue.snapshot());
   });
   app.route("/api/tasks", taskRoutes(taskStore, (directory) => queue.isLocked(directory)));
+  app.route("/api/github", githubRoutes(taskStore, (directory) => queue.isLocked(directory)));
   app.post("/api/session", async (c) => {
     const body: unknown = await c.req.json();
     if (!isRecord(body) || typeof body.cwd !== "string") throw new Error("A directory is required");

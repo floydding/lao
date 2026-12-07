@@ -20,6 +20,8 @@ Open http://127.0.0.1:6173, select a directory on the host in the workspace brow
 
 Choose **Use this workspace** to manage tasks before starting a session. In Tasks, create and edit tasks in a modal, delete or reorder them, and manually update task statuses. Done tasks are hidden from the list but remain stored and accessible through the API. Copy a task prompt into the session composer to review or edit it; copying does not send it.
 
+For a Git workspace, **Import GitHub issues** lists all open issues from the GitHub repository selected by `gh` from the workspace's remotes. This requires `git` and an authenticated [GitHub CLI](https://cli.github.com/) (`gh auth login`) on the backend machine. Select issues to create open tasks: the issue title becomes the task name and its description becomes the prompt; an empty description uses the title. Each import creates new tasks, even for previously imported issues. It does not update tasks or GitHub issues, and is unavailable while the workspace queue is running. Missing remotes, authentication, and other GitHub errors are shown in the dialog.
+
 The selected workspace path is saved in browser local storage and restored on reload. An active session or queue takes precedence over the saved selection.
 
 Select **Start queue** in Tasks to run the workspace's open tasks in their saved order. Starting immediately switches to Session and stops and replaces any current session. Each task starts a fresh session with the Auto model and Plan mode, then sends its prompt. Interact with Copilot in Session to review and approve the plan, answer questions, and complete the work. Once satisfied, use **Complete task** while the session is idle; Lao marks it done and immediately starts the next task in a new session. The final session remains open. CLI permissions still require your attention; Lao does not automatically approve them.
@@ -71,6 +73,10 @@ Tasks belong to an existing absolute directory, resolved to its real path. Each 
 | `PUT /api/tasks/order` | `{"directory":"/absolute/path","ids":["task-id-1","task-id-2"]}` | Reordered tasks |
 
 Reordering requires every task ID in that directory exactly once; invalid lists leave the order unchanged. Missing tasks return 404 and invalid inputs return 400. JSON mutations require a same-origin `Origin` header and `Content-Type: application/json`. If a directory is removed, its tasks can still be accessed by ID, but directory-based requests require it to exist.
+
+## GitHub issue import API
+
+`GET /api/github/repository?directory=<path>` reports whether the canonical directory is in a Git repository. `GET /api/github/issues?directory=<path>` resolves the GitHub CLI's default repository and returns its identity and all open issues (excluding pull requests). `POST /api/github/import` accepts `{"directory":"/absolute/path","repository":{"host":"github.com","name":"owner/repo"},"numbers":[1,2]}`. It rechecks the repository and selected open issues, then atomically appends tasks in selection order. A changed repository, unavailable issue, or queue lock rejects the import; repeat imports create new tasks. The POST requires the same origin and JSON protections as task mutations.
 
 ## Queue API
 

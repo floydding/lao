@@ -43,10 +43,12 @@ const requests: Array<{ url: string; method: string; body: string | undefined }>
 let taskHandler: ((url: string, method: string, body: string | undefined) => Response) | null = null;
 let directoryHandler: ((url: string) => Response) | null = null;
 let queueHandler: (() => Response | Promise<Response>) | null = null;
+let githubHandler: ((url: string, method: string, body: string | undefined) => Response | Promise<Response>) | null = null;
 globalThis.fetch = async (input, init) => {
   const url = String(input);
   requests.push({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : undefined });
   if (url === "/api/queue" && init?.method === "POST" && queueHandler) return queueHandler();
+  if (url.startsWith("/api/github") && githubHandler) return githubHandler(url, init?.method ?? "GET", typeof init?.body === "string" ? init.body : undefined);
   if (url.startsWith("/api/tasks") && taskHandler) return taskHandler(url, init?.method ?? "GET", typeof init?.body === "string" ? init.body : undefined);
   if (url.startsWith("/api/directories") && directoryHandler) return directoryHandler(url);
   return new Response(JSON.stringify(url.startsWith("/api/directories")
@@ -61,9 +63,111 @@ afterEach(() => {
   taskHandler = null;
   directoryHandler = null;
   queueHandler = null;
+  githubHandler = null;
   dom.window.localStorage.clear();
   dom.window.confirm = () => true;
   mobile = false;
+});
+
+test("imports selected GitHub issues into the current workspace and refreshes tasks", async () => {
+  const repository = { name: "org/repo", host: "github.com" };
+  githubHandler = (url) => new Response(JSON.stringify(url.includes("/repository")
+    ? { isRepository: true }
+    : url.includes("/issues") ? { repository, issues: [
+      { number: 1, title: "First issue", body: "Description", url: "https://github.com/org/repo/issues/1" },
+      { number: 2, title: "Second issue", body: null, url: "https://github.com/org/repo/issues/2" },
+    ] } : []), { status: 200 });
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: /Tasks/ }));
+  fireEvent.click(await ui.findByRole("button", { name: "Import GitHub issues" }));
+  assert.ok(await ui.findByText("github.com/org/repo"));
+  const submit = ui.getByRole("button", { name: "Import selected" }) as HTMLButtonElement;
+  assert.equal(submit.disabled, true);
+  fireEvent.click(ui.getByRole("checkbox", { name: "#2 Second issue" }));
+  fireEvent.click(submit);
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/github/import" &&
+    entry.body === JSON.stringify({ directory: "/workspace", repository, numbers: [2] }))));
+  await waitFor(() => assert.equal(ui.queryByRole("dialog", { name: "Import GitHub issues" }), null));
+  await waitFor(() => assert.ok(requests.filter((entry) => entry.url.startsWith("/api/tasks?")).length >= 2));
+});
+
+test("handles issue errors, retries, empty lists, and queue locking", async () => {
+  let fails = true;
+  githubHandler = (url) => {
+    if (url.includes("/repository")) return new Response(JSON.stringify({ isRepository: true }));
+    return fails ? new Response(JSON.stringify({ error: "GitHub unavailable" }), { status: 503 })
+      : new Response(JSON.stringify({ repository: { name: "org/repo", host: "github.com" }, issues: [] }));
+  };
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: /Tasks/ }));
+  fireEvent.click(await ui.findByRole("button", { name: "Import GitHub issues" }));
+  assert.match((await ui.findByRole("alert")).textContent ?? "", /GitHub unavailable/);
+  fails = false;
+  fireEvent.click(ui.getByRole("button", { name: "Retry" }));
+  await ui.findByText("No open issues.");
+  fireEvent.click(ui.getByRole("button", { name: "Cancel" }));
+  await act(() => FakeEventSource.current.queue({
+    revision: 1, status: "running", directory: "/workspace", current: null, phase: "starting", completed: 0, total: 1, error: null,
+  }));
+  fireEvent.click(ui.getByRole("button", { name: /Tasks/ }));
+  assert.equal((await ui.findByRole("button", { name: "Import GitHub issues" }) as HTMLButtonElement).disabled, true);
+});
+
+test("does not show GitHub import outside a Git repository", async () => {
+  githubHandler = () => new Response(JSON.stringify({ isRepository: false }));
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: /Tasks/ }));
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url.startsWith("/api/github/repository"))));
+  assert.equal(ui.queryByRole("button", { name: "Import GitHub issues" }), null);
+});
+
+test("keeps the selection on import failure", async () => {
+  githubHandler = (url) => new Response(JSON.stringify(url.includes("/repository")
+    ? { isRepository: true }
+    : url.includes("/issues") ? { repository: { name: "org/repo", host: "github.com" }, issues: [
+      { number: 1, title: "First issue", body: "Description", url: "https://github.com/org/repo/issues/1" },
+    ] } : { error: "Import failed" }), { status: url.includes("/import") ? 503 : 200 });
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: /Tasks/ }));
+  fireEvent.click(await ui.findByRole("button", { name: "Import GitHub issues" }));
+  fireEvent.click(await ui.findByRole("checkbox", { name: "#1 First issue" }));
+  fireEvent.click(ui.getByRole("button", { name: "Import selected" }));
+  assert.match((await ui.findByRole("alert")).textContent ?? "", /Import failed/);
+  assert.equal((ui.getByRole("checkbox", { name: "#1 First issue" }) as HTMLInputElement).checked, true);
+});
+
+test("ignores an issue response after switching workspaces", async () => {
+  let resolveIssues: (response: Response) => void = () => {};
+  githubHandler = (url) => url.includes("/repository")
+    ? new Response(JSON.stringify({ isRepository: !url.includes("project") }))
+    : new Promise<Response>((resolve) => { resolveIssues = resolve; });
+  directoryHandler = (url) => new Response(JSON.stringify(url.includes("path=")
+    ? { path: "/workspace/project", parent: "/workspace", directories: [] }
+    : { path: "/workspace", parent: "/", directories: [{ name: "project", path: "/workspace/project" }] }));
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  fireEvent.click(ui.getByText("Use this workspace"));
+  fireEvent.click(ui.getByRole("button", { name: /Tasks/ }));
+  fireEvent.click(await ui.findByRole("button", { name: "Import GitHub issues" }));
+  await ui.findByText("Loading issues…");
+  fireEvent.click(ui.getByRole("button", { name: "Browse directories" }));
+  fireEvent.click(await ui.findByText("project"));
+  await ui.findByText("/workspace/project");
+  fireEvent.click(ui.getByText("Use this workspace"));
+  await act(() => resolveIssues(new Response(JSON.stringify({
+    repository: { name: "org/repo", host: "github.com" },
+    issues: [{ number: 1, title: "Old issue", body: "old", url: "https://github.com/org/repo/issues/1" }],
+  }))));
+  assert.equal(ui.queryByText("Old issue"), null);
+  assert.equal(ui.queryByRole("dialog", { name: "Import GitHub issues" }), null);
 });
 
 test("persists a selected workspace and restores it after reload", async () => {

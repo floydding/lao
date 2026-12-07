@@ -75,6 +75,17 @@ export class TaskStore {
     });
   }
 
+  createMany(directory: string, entries: Array<{ name: string; prompt: string }>) {
+    return this.database().transaction((tx) => {
+      const current = tx.select().from(tasks).where(eq(tasks.directory, directory)).all();
+      const created = entries.map((entry, index) => ({
+        id: randomUUID(), directory, ...entry, order: current.length + index, status: "open" as const,
+      }));
+      for (const task of created) tx.insert(tasks).values(task).run();
+      return created;
+    });
+  }
+
   update(id: string, values: { name?: string; prompt?: string; status?: TaskStatus }) {
     return this.database().transaction((tx) => {
       const result = tx.update(tasks).set(values).where(eq(tasks.id, id)).returning().get();
