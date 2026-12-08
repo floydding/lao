@@ -620,6 +620,42 @@ test("starts a selected workspace without confirmation", async () => {
   assert.equal(confirmations, 0);
 });
 
+for (const legacy of [false, true]) {
+  test(`updates the composer accent with ${legacy ? "legacy" : "modern"} agent mode changes`, async () => {
+    const ui = render(<App />);
+    const base = {
+      status: "ready", cwd: "/workspace", error: null, promptPending: false,
+      foreground: null, transcript: [], interactions: [],
+    };
+    const cases = [
+      ["plan", "plan"],
+      ["interactive", "interactive"],
+      ["autopilot", "autopilot"],
+      ["agent", "interactive"],
+      ["ask", "interactive"],
+      ["https://agentclientprotocol.com/protocol/session-modes#plan", "plan"],
+      ["https://agentclientprotocol.com/protocol/session-modes#agent", "interactive"],
+      ["https://agentclientprotocol.com/protocol/session-modes#autopilot", "autopilot"],
+      ["unknown", null],
+    ] as const;
+    const modes = cases.map(([id]) => ({ id, name: id }));
+    for (const [current, expected] of cases) {
+      await act(() => FakeEventSource.current.state({
+        ...base,
+        modes: { currentModeId: legacy ? current : "ask", availableModes: modes },
+        configOptions: legacy ? [] : [{
+          id: "mode", name: "Mode", type: "select", category: "mode", currentValue: current,
+          options: modes.map(({ id, name }) => ({ value: id, name })),
+        }],
+      }));
+      const composer = ui.getByRole("textbox", { name: "Message Copilot" }).closest("form");
+      assert.equal(composer?.getAttribute("data-mode"), expected);
+    }
+    await act(() => FakeEventSource.current.state({ ...base, configOptions: [], modes: null }));
+    assert.equal(ui.getByRole("textbox", { name: "Message Copilot" }).closest("form")?.getAttribute("data-mode"), null);
+  });
+}
+
 test("changes modern and legacy modes without confirmation", async () => {
   let confirmations = 0;
   dom.window.confirm = () => { confirmations++; return false; };

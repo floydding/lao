@@ -36,6 +36,26 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function composerMode(state: SessionState) {
+  const option = state.configOptions.find((option) => option.type === "select" && option.category === "mode");
+  const mode = option?.type === "select" ? option.currentValue : state.modes?.currentModeId;
+  switch (mode) {
+    case "plan":
+    case "https://agentclientprotocol.com/protocol/session-modes#plan":
+      return "plan";
+    case "interactive":
+    case "agent":
+    case "ask":
+    case "https://agentclientprotocol.com/protocol/session-modes#agent":
+      return "interactive";
+    case "autopilot":
+    case "https://agentclientprotocol.com/protocol/session-modes#autopilot":
+      return "autopilot";
+    default:
+      return undefined;
+  }
+}
+
 export function App() {
   const alerts = useAgentAlerts();
   const [savedWorkspace] = useState(readWorkspace);
@@ -318,7 +338,7 @@ export function App() {
                 <button disabled={busy || !connected || state.promptPending || state.planActionPending || (queueActive && queue.phase !== "waiting")} onClick={() => void action("/api/plan", "POST", { id: state.planReview!.id, action: "dismiss" })}>Do nothing</button>
               </section>}
             </section>
-            <form ref={composerRef} className="composer" onSubmit={(event) => void sendPrompt(event)}>
+            <form ref={composerRef} className="composer" data-mode={composerMode(state)} onSubmit={(event) => void sendPrompt(event)}>
               <label htmlFor="prompt">Message Copilot</label>
               <textarea id="prompt" placeholder="Ask Copilot to work on something…" value={prompt} onChange={(event) => setPrompt(event.target.value)} onKeyDown={handlePromptKeyDown} readOnly={promptReadOnly} rows={3} />
               <div className="composer-footer">

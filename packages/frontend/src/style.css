@@ -115,8 +115,11 @@ nav { display: grid; gap: 4px; }
 .interaction button { margin: 4px 8px 4px 0; padding: 5px 9px; border: 1px solid #454a42; background: #30342e; font-size: 12px; }
 .interaction form .interaction-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .interaction-actions button { min-width: 0; margin: 4px 0; padding: 5px 6px; white-space: nowrap; }
-.composer { flex: none; width: min(calc(100% - 72px), 808px); align-self: center; margin: 0 36px 26px; padding: 14px; background: #1c1f1b; border: 1px solid #3b4039; border-radius: 10px; }
-.composer:focus-within { outline: 2px solid #d5ab73; outline-offset: -2px; }
+.composer { flex: none; width: min(calc(100% - 72px), 808px); align-self: center; margin: 0 36px 26px; padding: 14px; background: #1c1f1b; border: 1px solid var(--composer-accent, #3b4039); border-radius: 10px; }
+.composer[data-mode="plan"] { --composer-accent: #c4b5fd; }
+.composer[data-mode="interactive"] { --composer-accent: #fdba74; }
+.composer[data-mode="autopilot"] { --composer-accent: #5eead4; }
+.composer:focus-within { outline: 2px solid var(--composer-accent, #d5ab73); outline-offset: -2px; }
 .composer label { font-size: 11px; color: #a9aea5; }
 .composer textarea { display: block; border: 0; padding: 10px 0; background: transparent; min-height: 65px; max-height: 30dvh; font-size: 14px; }
 .composer textarea:focus-visible { outline: none; }
@@ -158,7 +161,7 @@ nav { display: grid; gap: 4px; }
   .app-shell { flex-direction: column; height: auto; min-height: 100dvh; }.sidebar { width: 100%; padding: 14px 16px; border-right: 0; border-bottom: 1px solid #30322f; }.brand { padding: 0 0 14px; }.brand h1 { font-size: 21px; }.sidebar-label, .sidebar-footer { display: none; }.workspace-card { padding: 8px; }.sidebar .full { margin-top: 6px; }.sidebar nav { display: flex; margin-top: 12px; }.nav-item { flex: 1; justify-content: center; gap: 6px; }.pending-indicator { margin-left: 0; font-size: 9px; white-space: nowrap; }.main-area { overflow: visible; }.topbar { padding: 16px 20px; min-height: 72px; }.browser, .task-panel { padding: 28px 20px; }.config { padding: 12px 20px; }.conversation { overflow: visible; padding: 20px; }.error { margin: 12px 20px; }.task-row { flex-wrap: wrap; row-gap: 6px; }.task-content { flex-basis: calc(100% - 32px); }.task-actions { width: 100%; margin-left: 32px; }.empty { min-height: 360px; }
   .session { padding-bottom: var(--composer-height, 0px); }
   .composer { position: fixed; bottom: 0; left: 0; z-index: 1; width: 100%; margin: 0; padding-bottom: max(14px, env(safe-area-inset-bottom)); border-left: 0; border-right: 0; border-radius: 0; }
-  .composer:focus-within { outline: none; box-shadow: inset 0 2px #d5ab73, inset 0 -2px #d5ab73; }
+  .composer:focus-within { outline: none; box-shadow: inset 0 2px var(--composer-accent, #d5ab73), inset 0 -2px var(--composer-accent, #d5ab73); }
   .composer textarea, .composer-config select { font-size: 16px; }
   .composer-footer { flex-wrap: nowrap; gap: 4px; }
   .composer-config label, .config-unavailable { flex: 1 1 0; min-width: 0; }

@@ -33,6 +33,8 @@ On mobile, all modals fill the screen and their content scrolls; the task prompt
 
 In the chat composer, Enter inserts a newline and Shift+Enter sends the prompt. Tab cycles to the next available mode and Shift+Tab cycles to the previous mode, keeping focus in the composer. Sending by keyboard or the Send button keeps focus in the input; it becomes read-only while Copilot is working and editable again when ready, without moving focus from another control if the user has navigated away.
 
+The chat input border follows the active agent mode: soft lavender (`#C4B5FD`) for Plan, peach (`#FDBA74`) for Interactive (including Agent and Ask), and teal (`#5EEAD4`) for Autopilot. Focus borders use the same colors on desktop and mobile. Unknown or unavailable modes retain the neutral border.
+
 LAO asks Copilot to briefly summarize an available saved plan in Plan-mode responses. After a successful Plan-mode response, regular sessions and task runs show Copilot's response and the saved session plan, with choices to execute in autopilot, review and send changes in Plan mode, execute interactively, or do nothing. The choices appear after any completed Plan-mode response, not only after a final plan; pending Copilot questions must be answered first. If there is no readable saved plan, execution is disabled. A changed plan must be reviewed again before execution. Autopilot may automatically approve operations. Task completion remains explicit.
 
 Links in agent responses open in a new tab.
