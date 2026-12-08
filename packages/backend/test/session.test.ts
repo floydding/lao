@@ -162,9 +162,18 @@ test("validates clarification answers and keeps requests until answered", async 
     const interaction = state.interactions[0];
     assert.equal(interaction.kind, "form");
     assert.throws(() => session.respond(interaction.id, { action: "accept", content: { answer: "invalid" } }), /Invalid form content/);
+    assert.throws(() => session.respond(interaction.id, { action: "accept", content: { answer: "other" }, freeTextFields: ["missing"] }), /Invalid free-text field/);
     assert.equal(session.snapshot().interactions.length, 1);
-    session.respond(interaction.id, { action: "accept", content: { answer: "yes" } });
+    session.respond(interaction.id, { action: "accept", content: { answer: "other" }, freeTextFields: ["answer"] });
     await prompt;
+    assert.equal(session.snapshot().interactions.length, 0);
+
+    const arrayPrompt = session.prompt("form-array");
+    const arrayState = await waitFor(session, (value) => value.interactions.length > 0);
+    const arrayInteraction = arrayState.interactions[0];
+    assert.equal(arrayInteraction.kind, "form");
+    session.respond(arrayInteraction.id, { action: "accept", content: { answers: ["yes", "custom"] }, freeTextFields: ["answers"] });
+    await arrayPrompt;
     assert.equal(session.snapshot().interactions.length, 0);
   } finally {
     await session.stop();

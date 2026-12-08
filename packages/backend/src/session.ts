@@ -9,6 +9,40 @@ import { Ajv } from "ajv";
 
 const ajv = new Ajv({ allErrors: true, strict: false });
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function schemaForFreeTextFields(schema: unknown, content: Record<string, unknown>, fields: unknown): Record<string, unknown> {
+  if (!isRecord(schema) || !Array.isArray(fields) || !fields.every((field): field is string => typeof field === "string") ||
+      new Set(fields).size !== fields.length) {
+    throw new Error("Invalid free-text fields");
+  }
+  if (!isRecord(schema.properties)) throw new Error("Invalid free-text field schema");
+  const properties = { ...schema.properties };
+  for (const field of fields) {
+    const fieldSchema = schema.properties[field];
+    if (!Object.hasOwn(schema.properties, field) || !isRecord(fieldSchema) || !Object.hasOwn(content, field)) {
+      throw new Error("Invalid free-text field");
+    }
+    const value = content[field];
+    if (typeof value === "string") {
+      const hasChoices = fieldSchema.type === "boolean" ||
+        ["enum", "oneOf", "anyOf"].some((key) => Array.isArray(fieldSchema[key]));
+      if (!hasChoices) throw new Error("Invalid free-text field");
+      properties[field] = { type: "string" };
+    } else if (Array.isArray(value) && value.every((item) => typeof item === "string") && isRecord(fieldSchema.items)) {
+      if (!Array.isArray(fieldSchema.items.enum) && !Array.isArray(fieldSchema.items.anyOf)) {
+        throw new Error("Invalid free-text field");
+      }
+      properties[field] = { ...fieldSchema, items: { type: "string" } };
+    } else {
+      throw new Error("Invalid free-text answer");
+    }
+  }
+  return { ...schema, properties };
+}
+
 type Permission = {
   id: string;
   kind: "permission";
@@ -438,22 +472,29 @@ export class SessionManager {
     const interaction = this.state.interactions.find((entry) => entry.id === id);
     const pending = this.pending.get(id);
     if (!interaction || !pending) throw new Error("Interaction is no longer pending");
+    let responseValue = value;
     if (interaction.kind === "permission") {
       if (typeof value !== "string" || !interaction.request.options.some((option) => option.optionId === value)) throw new Error("Invalid permission option");
     } else {
-      if (!value || typeof value !== "object" || !("action" in value) || !["accept", "decline", "cancel"].includes(String(value.action))) throw new Error("Invalid form response");
-      if (value.action === "accept" && (!("content" in value) || typeof value.content !== "object" || value.content === null || Array.isArray(value.content))) throw new Error("Invalid form content");
+      if (!isRecord(value) || !["accept", "decline", "cancel"].includes(String(value.action))) throw new Error("Invalid form response");
       if (value.action === "accept") {
+        const content = value.content;
+        if (!isRecord(content)) throw new Error("Invalid form content");
         if (!("requestedSchema" in interaction.request) || typeof interaction.request.requestedSchema !== "object" || interaction.request.requestedSchema === null) {
           throw new Error("Invalid form schema");
         }
-        const validate = ajv.compile(interaction.request.requestedSchema);
-        if (!("content" in value) || !validate(value.content)) throw new Error(`Invalid form content: ${ajv.errorsText(validate.errors)}`);
+        const freeTextFields = "freeTextFields" in value ? value.freeTextFields : undefined;
+        const schema = freeTextFields === undefined
+          ? interaction.request.requestedSchema
+          : schemaForFreeTextFields(interaction.request.requestedSchema, content, freeTextFields);
+        const validate = ajv.compile(schema);
+        if (!validate(content)) throw new Error(`Invalid form content: ${ajv.errorsText(validate.errors)}`);
+        responseValue = { action: "accept", content };
       }
     }
     this.pending.delete(id);
     this.state.interactions = this.state.interactions.filter((entry) => entry.id !== id);
-    pending.resolve(value);
+    pending.resolve(responseValue);
     this.publish();
   }
 

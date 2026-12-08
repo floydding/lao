@@ -69,11 +69,13 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         toolCall: { toolCallId: "tool-1", title: "Run command" },
         options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }, { optionId: "reject", name: "Reject", kind: "reject_once" }],
       } });
-    } else if (text === "form") {
+    } else if (text === "form" || text === "form-array") {
       pending = ++requestId;
       send({ id: pending, method: "elicitation/create", params: {
         sessionId: "test-session", mode: "form", message: "Choose",
-        requestedSchema: { type: "object", properties: { answer: { type: "string", enum: ["yes", "no"] } }, required: ["answer"] },
+        requestedSchema: text === "form"
+          ? { type: "object", properties: { answer: { type: "string", enum: ["yes", "no"] } }, required: ["answer"] }
+          : { type: "object", properties: { answers: { type: "array", items: { type: "string", enum: ["yes", "no"] }, minItems: 1 } }, required: ["answers"] },
       } });
     } else if (text === "prompt-error" || (scenario === "execution-fails" && text.startsWith("Implement the following approved plan:"))) {
       send({ id: promptId, error: { code: -32603, message: "Prompt failed" } });

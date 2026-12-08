@@ -432,6 +432,7 @@ function Clarification({ interaction, disabled, submit }: {
     }
     return defaults;
   });
+  const [customValues, setCustomValues] = useState<Record<string, string>>({});
   const supported = fields.every(([, field]) => {
     if (!isRecord(field) || !["string", "number", "integer", "boolean", "array"].includes(String(field.type))) return false;
     if (field.type !== "array") return true;
@@ -447,34 +448,61 @@ function Clarification({ interaction, disabled, submit }: {
       return next;
     });
   }
+  function submitForm(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const content: Record<string, FormValue> = { ...values };
+    const freeTextFields: string[] = [];
+    for (const [name, raw] of fields) {
+      const customValue = customValues[name] ?? "";
+      if (!isRecord(raw) || !customValue.trim()) continue;
+      if (raw.type === "array") {
+        content[name] = [...(Array.isArray(values[name]) ? values[name] as string[] : []), customValue];
+      } else {
+        content[name] = customValue;
+      }
+      freeTextFields.push(name);
+    }
+    submit({ action: "accept", content, ...(freeTextFields.length ? { freeTextFields } : {}) });
+  }
   return <section className="interaction">
     <h2>Copilot has a question</h2>
     <p>{interaction.request.message}</p>
     {!supported && <p role="alert">This form contains unsupported fields. Decline or cancel the request.</p>}
-    <form onSubmit={(event) => { event.preventDefault(); submit({ action: "accept", content: values }); }}>
+    <form onSubmit={submitForm}>
       {supported && fields.map(([name, raw]) => {
           if (!isRecord(raw)) return null;
           const label = typeof raw.title === "string" ? raw.title : name;
           const enumValues = Array.isArray(raw.enum) ? raw.enum.filter((item): item is string => typeof item === "string") : [];
           const choices = Array.isArray(raw.oneOf) ? raw.oneOf.flatMap((item) => isRecord(item) && typeof item.const === "string" ? [{ value: item.const, label: typeof item.title === "string" ? item.title : item.const }] : []) : enumValues.map((value, index) => ({ value, label: Array.isArray(raw.enumNames) && typeof raw.enumNames[index] === "string" ? raw.enumNames[index] : value }));
           const isRequired = required.includes(name);
-          return <label key={name}>{label}{typeof raw.description === "string" && <small>{raw.description}</small>}
-            {raw.type === "array" && isRecord(raw.items) && Array.isArray(raw.items.enum) ? (
-              <select multiple value={Array.isArray(values[name]) ? values[name] as string[] : []} required={typeof raw.minItems === "number" && raw.minItems > 0} onChange={(event) => update(name, Array.from(event.target.selectedOptions, (option) => option.value))}>
-                {raw.items.enum.filter((item): item is string => typeof item === "string").map((item) => <option key={item} value={item}>{item}</option>)}
-              </select>
-            ) : raw.type === "array" && isRecord(raw.items) && Array.isArray(raw.items.anyOf) ? (
-              <select multiple value={Array.isArray(values[name]) ? values[name] as string[] : []} required={typeof raw.minItems === "number" && raw.minItems > 0} onChange={(event) => update(name, Array.from(event.target.selectedOptions, (option) => option.value))}>
-                {raw.items.anyOf.flatMap((item) => isRecord(item) && typeof item.const === "string" ? [<option key={item.const} value={item.const}>{typeof item.title === "string" ? item.title : item.const}</option>] : [])}
+          const arrayItems = raw.type === "array" && isRecord(raw.items) ? raw.items : null;
+          const arrayChoices = arrayItems && Array.isArray(arrayItems.enum)
+            ? arrayItems.enum.filter((item): item is string => typeof item === "string").map((value) => ({ value, label: value }))
+            : arrayItems && Array.isArray(arrayItems.anyOf)
+              ? arrayItems.anyOf.flatMap((item) => isRecord(item) && typeof item.const === "string" ? [{ value: item.const, label: typeof item.title === "string" ? item.title : item.const }] : [])
+              : [];
+          const hasArrayChoices = Boolean(arrayItems && (Array.isArray(arrayItems.enum) || Array.isArray(arrayItems.anyOf)));
+          const hasCustomValue = Boolean(customValues[name]?.trim());
+          const fieldId = `clarification-${interaction.id}-${name}`;
+          return <div className="interaction-field" key={name}>
+            <label htmlFor={fieldId}>{label}</label>
+            {typeof raw.description === "string" && <small>{raw.description}</small>}
+            {raw.type === "array" && hasArrayChoices ? (
+              <select id={fieldId} multiple value={Array.isArray(values[name]) ? values[name] as string[] : []} required={typeof raw.minItems === "number" && raw.minItems > 0 && !hasCustomValue} onChange={(event) => update(name, Array.from(event.target.selectedOptions, (option) => option.value))}>
+                {arrayChoices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
               </select>
             ) : raw.type === "array" ? <span>Unsupported array field</span>
-              : raw.type === "boolean" ? <select required={isRequired} value={typeof values[name] === "boolean" ? String(values[name]) : ""} onChange={(event) => event.target.value === "" ? remove(name) : update(name, event.target.value === "true")}><option value="">Choose…</option><option value="true">Yes</option><option value="false">No</option></select>
-                : choices.length ? <select required={isRequired} value={String(values[name] ?? "")} onChange={(event) => event.target.value === "" ? remove(name) : update(name, event.target.value)}><option value="">Choose…</option>{choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select>
-                  : <input required={isRequired} type={raw.type === "number" || raw.type === "integer" ? "number" : "text"} step={raw.type === "integer" ? 1 : "any"} value={String(values[name] ?? "")} onChange={(event) => {
+              : raw.type === "boolean" ? <select id={fieldId} required={isRequired && !hasCustomValue} value={typeof values[name] === "boolean" ? String(values[name]) : ""} onChange={(event) => event.target.value === "" ? remove(name) : update(name, event.target.value === "true")}><option value="">Choose…</option><option value="true">Yes</option><option value="false">No</option></select>
+                : choices.length ? <select id={fieldId} required={isRequired && !hasCustomValue} value={String(values[name] ?? "")} onChange={(event) => event.target.value === "" ? remove(name) : update(name, event.target.value)}><option value="">Choose…</option>{choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}</select>
+                  : <input id={fieldId} required={isRequired} type={raw.type === "number" || raw.type === "integer" ? "number" : "text"} step={raw.type === "integer" ? 1 : "any"} value={String(values[name] ?? "")} onChange={(event) => {
                     if ((raw.type === "number" || raw.type === "integer") && event.target.value === "") remove(name);
                     else update(name, raw.type === "number" || raw.type === "integer" ? Number(event.target.value) : event.target.value);
                   }} />}
-          </label>;
+            {(raw.type === "boolean" || choices.length > 0 || hasArrayChoices) && <div className="interaction-other">
+              <label htmlFor={`${fieldId}-other`}>Other answer for {label}</label>
+              <input id={`${fieldId}-other`} type="text" placeholder="Enter your own answer" value={customValues[name] ?? ""} onChange={(event) => setCustomValues((current) => ({ ...current, [name]: event.target.value }))} />
+            </div>}
+          </div>;
       })}
       <div className="interaction-actions">
         {supported && <button type="submit" disabled={disabled}>Submit</button>}

@@ -108,6 +108,10 @@ nav { display: grid; gap: 4px; }
 .interaction h2, .interaction h3, .task-form h3 { font-size: 15px; font-weight: 600; margin: 0 0 10px; }
 .interaction p { color: #c3c6be; font-size: 13px; line-height: 1.5; }
 .interaction label, .task-form label { margin: 12px 0; }
+.interaction-field { display: flex; flex-direction: column; gap: 7px; margin: 14px 0; }
+.interaction-field > label { margin: 0; }
+.interaction-other { display: flex; flex-direction: column; gap: 7px; margin-top: 4px; }
+.interaction-other label { margin: 0; }
 .interaction button { margin: 4px 8px 4px 0; padding: 5px 9px; border: 1px solid #454a42; background: #30342e; font-size: 12px; }
 .interaction form .interaction-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .interaction-actions button { min-width: 0; margin: 4px 0; padding: 5px 6px; white-space: nowrap; }

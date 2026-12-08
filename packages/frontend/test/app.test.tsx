@@ -855,6 +855,35 @@ test("renders clarification fields and submits their values", async () => {
     entry.url === "/api/interaction" && entry.body === '{"id":"form-1","value":{"action":"accept","content":{"choice":"one","approved":false}}}')));
 });
 
+test("submits custom text for single- and multi-choice clarification fields", async () => {
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  await act(() => {
+    FakeEventSource.current.onopen?.();
+    FakeEventSource.current.state({
+      status: "ready", cwd: "/workspace", error: null, promptPending: true, foreground: null,
+      transcript: [], configOptions: [], modes: null,
+      interactions: [{ id: "form-custom", kind: "form", request: {
+        message: "Choose options",
+        requestedSchema: { type: "object", properties: {
+          choice: { type: "string", title: "Choice", enum: ["one", "two"] },
+          tags: { type: "array", title: "Tags", items: { type: "string", enum: ["red", "blue"] } },
+        }, required: ["choice", "tags"] },
+      } }],
+    });
+  });
+  fireEvent.change(ui.getByLabelText("Other answer for Choice"), { target: { value: "something else" } });
+  await userEvent.selectOptions(ui.getByLabelText("Tags"), ["red"]);
+  fireEvent.change(ui.getByLabelText("Other answer for Tags"), { target: { value: "amber" } });
+  fireEvent.click(ui.getByText("Submit"));
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/interaction")));
+  const request = requests.find((entry) => entry.url === "/api/interaction");
+  assert.deepEqual(JSON.parse(request?.body ?? "{}"), {
+    id: "form-custom",
+    value: { action: "accept", content: { choice: "something else", tags: ["red", "amber"] }, freeTextFields: ["choice", "tags"] },
+  });
+});
+
 test("alerts once for input and completed responses, without replaying on reconnect", async () => {
   const notificationDescriptor = Object.getOwnPropertyDescriptor(dom.window, "Notification");
   const audioDescriptor = Object.getOwnPropertyDescriptor(dom.window, "AudioContext");
