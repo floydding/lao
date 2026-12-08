@@ -42,8 +42,15 @@ test("streams, reconnects, changes config, and rejects concurrent prompts", asyn
     await session.cancel();
     await prompt;
     assert.equal(session.snapshot().promptPending, false);
+    assert.equal(session.snapshot().completedPromptId, null);
     await session.prompt("hello");
+    const completedId = session.snapshot().completedPromptId;
+    assert.ok(completedId);
     assert.deepEqual(session.snapshot().contextUsage, { used: 12345, size: 128000 });
+    await session.prompt("prompt-error");
+    assert.equal(session.snapshot().completedPromptId, null);
+    await session.prompt("hello");
+    assert.notEqual(session.snapshot().completedPromptId, completedId);
   } finally {
     await session.stop();
   }
@@ -140,6 +147,7 @@ test("stopping an active session cancels pending interactions", async () => {
   await prompt;
   assert.equal(session.snapshot().status, "idle");
   assert.equal(session.snapshot().interactions.length, 0);
+  assert.equal(session.snapshot().completedPromptId, null);
   assert.ok(session.snapshot().revision > revision);
 });
 

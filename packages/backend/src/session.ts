@@ -40,6 +40,7 @@ export type SessionState = {
   cwd: string | null;
   sessionId: string | null;
   promptPending: boolean;
+  completedPromptId: string | null;
   foreground: string | null;
   error: string | null;
   transcript: Array<{ kind: "user" | "agent" | "tool"; text: string; toolCallId?: string }>;
@@ -57,6 +58,7 @@ const initialState = (): SessionState => ({
   cwd: null,
   sessionId: null,
   promptPending: false,
+  completedPromptId: null,
   foreground: null,
   error: null,
   transcript: [],
@@ -250,6 +252,7 @@ export class SessionManager {
     const transcriptStart = this.state.transcript.length;
     this.state.planReview = null;
     this.state.promptPending = true;
+    this.state.completedPromptId = null;
     this.state.error = null;
     this.state.transcript.push({ kind: "user", text });
     this.publish();
@@ -288,8 +291,11 @@ export class SessionManager {
       }
     } finally {
       if (generation === this.generation) {
-        this.state.promptPending = false;
         this.cancelInteractions();
+        this.state.promptPending = false;
+        if (outcome === "completed" && this.state.status === "ready") {
+          this.state.completedPromptId = randomUUID();
+        }
         this.publish();
       }
     }

@@ -5,6 +5,7 @@ import type { SessionState } from "../../backend/src/session";
 import type { QueueState } from "../../backend/src/queue";
 import { TaskPanel } from "./TaskPanel";
 import { request } from "./api";
+import { useAgentAlerts } from "./alerts";
 
 type Directory = { path: string; parent: string; directories: Array<{ name: string; path: string }> };
 type FormValue = string | number | boolean | string[];
@@ -24,6 +25,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export function App() {
+  const alerts = useAgentAlerts();
   const [savedWorkspace] = useState(readWorkspace);
   const [storageError, setStorageError] = useState(savedWorkspace.error);
   const [state, setState] = useState<SessionState | null>(null);
@@ -75,10 +77,11 @@ export function App() {
 
   useEffect(() => {
     const stream = new EventSource("/api/events");
-    stream.onopen = () => setConnected(true);
-    stream.onerror = () => setConnected(false);
+    stream.onopen = () => { alerts.reset(); setConnected(true); };
+    stream.onerror = () => { alerts.reset(); setConnected(false); };
     stream.addEventListener("state", (event: MessageEvent<string>) => {
       const next = JSON.parse(event.data) as SessionState;
+      alerts.observe(next);
       setState(next);
       if (next.cwd && next.status !== "idle" && next.status !== "failed") {
         setWorkspace(next.cwd);
@@ -229,6 +232,8 @@ export function App() {
       </aside>
       <div className="main-area">
         <header className="topbar"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>{view === "conversation" ? "Session" : "Tasks"}</h2></div>
+          <div className="alert-controls"><button className="secondary" type="button" onClick={() => void alerts.toggleAlerts()}>{alerts.enabled ? "Disable alerts" : "Enable alerts"}</button>
+            {alerts.message && <span role="status">{alerts.message}</span>}</div>
           {!queueActive && state?.status === "ready" && <button className="secondary" disabled={busy} onClick={() => {
             if (window.confirm("Stop the session? Its conversation will not be restored.")) void action("/api/session", "DELETE");
           }}><Square size={14} /> Stop session</button>}
@@ -373,6 +378,9 @@ function SessionInfo({ state }: { state: SessionState }) {
       <progress id="context-usage" value={state.contextUsage.used} max={state.contextUsage.size} aria-label="Context window usage" />
       <span>{new Intl.NumberFormat().format(state.contextUsage.used)} / {new Intl.NumberFormat().format(state.contextUsage.size)} tokens</span>
     </div>}
+    {state.promptPending && <span className="agent-activity" role="status">
+      {state.interactions.length > 0 ? "Needs attention" : <><span className="activity-spinner" aria-hidden="true" /> Working</>}
+    </span>}
   </section>;
 }
 

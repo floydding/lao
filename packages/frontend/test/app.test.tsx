@@ -524,8 +524,8 @@ test("runs an open task individually from its row", async () => {
   await act(() => FakeEventSource.current.queue({ ...queue, revision: 2, status: "completed", phase: null, completed: 1 }));
   assert.equal(ui.queryByRole("button", { name: "Complete task" }), null);
   fireEvent.click(ui.getByRole("button", { name: "Tasks" }));
-  await waitFor(() => assert.equal(ui.queryByRole("button", { name: "Run First task" }), null));
-  assert.equal((ui.getByRole("button", { name: "Run Second task" }) as HTMLButtonElement).disabled, false);
+  assert.equal((await ui.findByRole("button", { name: "Run Second task" }) as HTMLButtonElement).disabled, false);
+  assert.equal(ui.queryByRole("button", { name: "Run First task" }), null);
 });
 
 test("blocks duplicate task runs while pending and surfaces execution errors", async () => {
@@ -826,4 +826,142 @@ test("renders clarification fields and submits their values", async () => {
   fireEvent.click(ui.getByText("Submit"));
   await waitFor(() => assert.ok(requests.some((entry) =>
     entry.url === "/api/interaction" && entry.body === '{"id":"form-1","value":{"action":"accept","content":{"choice":"one","approved":false}}}')));
+});
+
+test("alerts once for input and completed responses, without replaying on reconnect", async () => {
+  const notificationDescriptor = Object.getOwnPropertyDescriptor(dom.window, "Notification");
+  const audioDescriptor = Object.getOwnPropertyDescriptor(dom.window, "AudioContext");
+  const notifications: string[] = [];
+  let sounds = 0;
+  class FakeNotification {
+    static permission = "granted";
+    static async requestPermission() { return "granted"; }
+    constructor(_title: string, options: { body: string }) { notifications.push(options.body); }
+  }
+  class FakeAudioContext {
+    state = "running";
+    currentTime = 0;
+    destination = {};
+    createOscillator() {
+      return { frequency: { value: 0 }, connect() {}, start() { sounds++; }, stop() {} };
+    }
+    createGain() {
+      return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} };
+    }
+    async close() {}
+  }
+  Object.defineProperty(dom.window, "Notification", { configurable: true, value: FakeNotification });
+  Object.defineProperty(dom.window, "AudioContext", { configurable: true, value: FakeAudioContext });
+  try {
+    const ui = render(<App />);
+    await ui.findByText("/workspace");
+    const base = {
+      revision: 1, sessionId: "session-1", status: "ready", cwd: "/workspace", error: null,
+      promptPending: false, completedPromptId: null, foreground: null, transcript: [], interactions: [],
+      configOptions: [], modes: null, planReview: null, planActionPending: false, contextUsage: null,
+    };
+    await act(() => {
+      FakeEventSource.current.onopen?.();
+      FakeEventSource.current.state(base);
+    });
+    fireEvent.click(ui.getByRole("button", { name: "Enable alerts" }));
+    await ui.findByRole("button", { name: "Disable alerts" });
+    const working = { ...base, promptPending: true };
+    await act(() => FakeEventSource.current.state(working));
+    assert.ok(ui.container.querySelector(".activity-spinner"));
+    const permission = { id: "p1", kind: "permission", request: { toolCall: {}, options: [] } };
+    const paused = { ...working, interactions: [permission] };
+    await act(() => FakeEventSource.current.state(paused));
+    assert.equal(ui.container.querySelector(".activity-spinner"), null);
+    assert.ok(ui.getAllByText("Needs attention").length > 0);
+    await act(() => FakeEventSource.current.state({ ...paused, revision: 2 }));
+    const form = { id: "f1", kind: "form", request: { message: "Question", requestedSchema: { properties: {} } } };
+    await act(() => FakeEventSource.current.state({ ...working, interactions: [form] }));
+    const review = { id: "r1", summary: "", plan: "# Plan", error: null };
+    await act(() => FakeEventSource.current.state({ ...working, planReview: review }));
+    await act(() => FakeEventSource.current.state({ ...base, planReview: review, completedPromptId: "c1" }));
+    await act(() => FakeEventSource.current.state({ ...base, planReview: review, completedPromptId: "c1", revision: 4 }));
+    fireEvent.click(ui.getByRole("button", { name: /Tasks/ }));
+    await act(() => FakeEventSource.current.state(working));
+    await act(() => FakeEventSource.current.state({ ...base, completedPromptId: "c2" }));
+    await act(() => FakeEventSource.current.state(working));
+    await act(() => FakeEventSource.current.state(base));
+    assert.deepEqual(notifications, ["Permission requested.", "Your answer is needed.", "A plan is ready for review.", "The agent finished its response."]);
+    assert.equal(sounds, 4);
+    await act(() => {
+      FakeEventSource.current.onerror?.();
+      FakeEventSource.current.onopen?.();
+      FakeEventSource.current.state({ ...base, completedPromptId: "missed" });
+    });
+    assert.equal(notifications.length, 4);
+    fireEvent.click(ui.getByRole("button", { name: "Disable alerts" }));
+    await act(() => FakeEventSource.current.state(working));
+    await act(() => FakeEventSource.current.state({ ...base, completedPromptId: "c3" }));
+    assert.equal(notifications.length, 4);
+  } finally {
+    if (notificationDescriptor) Object.defineProperty(dom.window, "Notification", notificationDescriptor);
+    else Reflect.deleteProperty(dom.window, "Notification");
+    if (audioDescriptor) Object.defineProperty(dom.window, "AudioContext", audioDescriptor);
+    else Reflect.deleteProperty(dom.window, "AudioContext");
+  }
+});
+
+test("keeps sound enabled when notification permission is denied", async () => {
+  const notificationDescriptor = Object.getOwnPropertyDescriptor(dom.window, "Notification");
+  const audioDescriptor = Object.getOwnPropertyDescriptor(dom.window, "AudioContext");
+  let sounds = 0;
+  class DeniedNotification {
+    static permission = "denied";
+    static async requestPermission() { return "denied"; }
+  }
+  class FakeAudioContext {
+    state = "running";
+    currentTime = 0;
+    destination = {};
+    createOscillator() { return { frequency: { value: 0 }, connect() {}, start() { sounds++; }, stop() {} }; }
+    createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
+    async close() {}
+  }
+  Object.defineProperty(dom.window, "Notification", { configurable: true, value: DeniedNotification });
+  Object.defineProperty(dom.window, "AudioContext", { configurable: true, value: FakeAudioContext });
+  try {
+    const ui = render(<App />);
+    fireEvent.click(ui.getByRole("button", { name: "Enable alerts" }));
+    assert.ok(await ui.findByText("Browser notifications are not allowed."));
+    assert.equal(dom.window.localStorage.getItem("lao.alerts"), "enabled");
+    const base = {
+      sessionId: "session-1", status: "ready", cwd: "/workspace", error: null,
+      promptPending: true, completedPromptId: null, foreground: null, transcript: [], interactions: [],
+      configOptions: [], modes: null, planReview: null, planActionPending: false,
+    };
+    await act(() => {
+      FakeEventSource.current.onopen?.();
+      FakeEventSource.current.state(base);
+      FakeEventSource.current.state({ ...base, promptPending: false, completedPromptId: "done" });
+    });
+    assert.equal(sounds, 1);
+    fireEvent.click(ui.getByRole("button", { name: "Disable alerts" }));
+    assert.equal(dom.window.localStorage.getItem("lao.alerts"), null);
+  } finally {
+    if (notificationDescriptor) Object.defineProperty(dom.window, "Notification", notificationDescriptor);
+    else Reflect.deleteProperty(dom.window, "Notification");
+    if (audioDescriptor) Object.defineProperty(dom.window, "AudioContext", audioDescriptor);
+    else Reflect.deleteProperty(dom.window, "AudioContext");
+  }
+});
+
+test("reports when browser notifications and sound are unavailable", async () => {
+  const notificationDescriptor = Object.getOwnPropertyDescriptor(dom.window, "Notification");
+  const audioDescriptor = Object.getOwnPropertyDescriptor(dom.window, "AudioContext");
+  Reflect.deleteProperty(dom.window, "Notification");
+  Reflect.deleteProperty(dom.window, "AudioContext");
+  try {
+    const ui = render(<App />);
+    fireEvent.click(ui.getByRole("button", { name: "Enable alerts" }));
+    assert.ok(await ui.findByText("Browser notifications are unavailable. Sound is unavailable in this browser."));
+    assert.ok(ui.getByRole("button", { name: "Disable alerts" }));
+  } finally {
+    if (notificationDescriptor) Object.defineProperty(dom.window, "Notification", notificationDescriptor);
+    if (audioDescriptor) Object.defineProperty(dom.window, "AudioContext", audioDescriptor);
+  }
 });

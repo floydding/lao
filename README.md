@@ -32,6 +32,10 @@ For a built app, run `pnpm build` and `pnpm --filter @lao/backend start`, then o
 
 Sessions start with the Copilot Auto model; you can choose another available model afterward. If Auto is unavailable or cannot be selected, session startup fails with an error. The interface streams Markdown-formatted messages and expandable tool activity, shows agent-provided permission requests and clarification forms, and offers model and mode choices when the CLI supports them. Always review tool requests and mode descriptions: some Copilot modes or existing CLI settings can reduce or disable approvals. Lao does not itself auto-approve requests. Agent activity can consume Copilot usage.
 
+The Session view shows activity beside context usage while the agent is working, and indicates when it needs attention. Select **Enable alerts** to allow browser notifications and sound when an agent response finishes successfully, or when permission, an answer, or plan review is needed. A plan review produces one alert instead of a separate completion alert. Alerts also occur while Lao is focused; use **Disable alerts** to turn them off. Each open tab can alert independently.
+
+Alerts are best-effort while the page is open and connected; events missed while disconnected or closed are not replayed. Notifications require browser and operating-system permission and a supported secure context. Loopback usually qualifies, but Tailscale HTTP may not. Browser audio policies may require interaction with the page after reopening it, and device settings can mute sound.
+
 One session can be active at a time. Reloading or disconnecting the browser leaves the session running and restores its in-memory state on reconnect. Stop the session in the UI when finished; stopping the backend ends it and its conversation cannot be restored in Lao. Copilot may manage its own session data separately.
 
 The directory browser and agent run with the backend user's filesystem and process permissions; choosing a directory does not sandbox the agent. Lao has no user authentication. Do not expose it to untrusted networks or users.
