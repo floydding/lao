@@ -43,6 +43,7 @@ nav { display: grid; gap: 4px; }
 .topbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; padding: 20px 36px; min-height: 89px; border-bottom: 1px solid #2c302b; }
 .topbar h2 { font-size: 19px; line-height: 1.2; margin: 5px 0 0; font-weight: 600; letter-spacing: -.02em; }
 .alert-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; margin-left: auto; font-size: 11px; color: #e2bf8d; overflow-wrap: anywhere; }
+.session-controls { display: flex; flex-wrap: wrap; gap: 8px; }
 .queue-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; padding: 12px 36px; border-bottom: 1px solid #343833; color: #d3d5d0; font-size: 12px; }
 .primary, .secondary { display: inline-flex; gap: 8px; align-items: center; justify-content: center; min-height: 36px; padding: 8px 12px; border: 1px solid transparent; font-size: 12px; font-weight: 600; white-space: nowrap; }
 .primary { color: #211b13; background: #dab786; }

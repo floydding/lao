@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
-import { FolderOpen, MessageSquare, ListTodo, Square, Send } from "lucide-react";
+import { FolderOpen, MessageSquare, ListTodo, Square, Send, Plus } from "lucide-react";
 import type { SessionState } from "../../backend/src/session";
 import type { QueueState } from "../../backend/src/queue";
 import { TaskPanel } from "./TaskPanel";
@@ -68,6 +68,8 @@ export function App() {
   const [browseError, setBrowseError] = useState("");
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
+  const [sessionBusy, setSessionBusy] = useState(false);
+  const [replacingSession, setReplacingSession] = useState(false);
   const [focusReviewFeedback, setFocusReviewFeedback] = useState(false);
   const [workspace, setWorkspace] = useState<string | null>(savedWorkspace.path);
   const [browsing, setBrowsing] = useState(!savedWorkspace.path);
@@ -78,6 +80,9 @@ export function App() {
   const failedBrowsePath = useRef<string | undefined>(undefined);
   const followConversation = useRef(true);
   const previousQueue = useRef<QueueState | null>(null);
+  const activeRequests = useRef(0);
+  const activeSessionRequests = useRef(0);
+  const replacingSessionRef = useRef(false);
   const active = state && state.status !== "idle" && state.status !== "failed";
   const queueActive = queue?.status === "running" || queue?.status === "stopping";
   const selectedWorkspace = queueActive ? queue.directory : active ? state.cwd : workspace;
@@ -205,9 +210,28 @@ export function App() {
     }
   }
 
+  function beginRequest(sessionRequest = false) {
+    activeRequests.current++;
+    setBusy(true);
+    if (sessionRequest) {
+      activeSessionRequests.current++;
+      setSessionBusy(true);
+    }
+  }
+
+  function endRequest(sessionRequest = false) {
+    activeRequests.current--;
+    setBusy(activeRequests.current > 0);
+    if (sessionRequest) {
+      activeSessionRequests.current--;
+      setSessionBusy(activeSessionRequests.current > 0);
+    }
+  }
+
   async function action(path: string, method = "POST", body?: unknown) {
     setError("");
-    setBusy(true);
+    const sessionRequest = path === "/api/session";
+    beginRequest(sessionRequest);
     try {
       await request(path, method, body);
       return true;
@@ -215,7 +239,28 @@ export function App() {
       setError(reason instanceof Error ? reason.message : String(reason));
       return false;
     } finally {
-      setBusy(false);
+      endRequest(sessionRequest);
+    }
+  }
+
+  async function newSession(cwd: string) {
+    if (replacingSessionRef.current) return;
+    if (!window.confirm("Start a new session? The current conversation will not be restored.")) return;
+    replacingSessionRef.current = true;
+    setReplacingSession(true);
+    setError("");
+    beginRequest(true);
+    try {
+      await request("/api/session", "DELETE");
+      setPrompt("");
+      setFocusReviewFeedback(false);
+      await request("/api/session", "POST", { cwd });
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      replacingSessionRef.current = false;
+      setReplacingSession(false);
+      endRequest(true);
     }
   }
 
@@ -283,9 +328,14 @@ export function App() {
         <header className="topbar"><div><span className="eyebrow">YOUR WORKSPACE</span><h2>{view === "conversation" ? "Session" : "Tasks"}</h2></div>
           <div className="alert-controls"><button className="secondary" type="button" onClick={() => void alerts.toggleAlerts()}>{alerts.enabled ? "Disable alerts" : "Enable alerts"}</button>
             {alerts.message && <span role="status">{alerts.message}</span>}</div>
-          {!queueActive && state?.status === "ready" && <button className="secondary" disabled={busy} onClick={() => {
-            if (window.confirm("Stop the session? Its conversation will not be restored.")) void action("/api/session", "DELETE");
-          }}><Square size={14} /> Stop session</button>}
+          {!queueActive && state?.status === "ready" && <div className="session-controls">
+            <button className="secondary" disabled={sessionBusy || !connected} onClick={() => {
+              if (window.confirm("Stop the session? Its conversation will not be restored.")) void action("/api/session", "DELETE");
+            }}><Square size={14} /> Stop session</button>
+            <button className="secondary" disabled={replacingSession || !connected || !state.cwd} onClick={() => {
+              if (state.cwd) void newSession(state.cwd);
+            }}><Plus size={14} /> New session</button>
+          </div>}
         </header>
         {(error || state?.error) && <p role="alert" className="error">{error || state?.error}</p>}
         {storageError && <p role="alert" className="error">{storageError}</p>}
@@ -298,7 +348,7 @@ export function App() {
         {view === "tasks" && (selectedWorkspace ? <TaskPanel key={selectedWorkspace} directory={selectedWorkspace} queueActive={queueActive} connected={connected} actionBusy={busy} queueRevision={queue?.revision ?? 0} startQueue={() => { void startTaskQueue(selectedWorkspace); }} runTask={(taskId) => { void startTaskQueue(selectedWorkspace, taskId); }} /> : <div className="empty"><h3>Select a workspace first</h3><p>Tasks are stored per local directory.</p><button className="primary" onClick={() => setBrowsing(true)}>Choose a workspace</button></div>)}
         {view === "conversation" && <>
           {state?.status === "starting" || state?.status === "stopping" ? (
-            <div className="empty"><p role="status">{state.status === "starting" ? `Starting Copilot in ${state.cwd}…` : "Stopping session…"}</p>{state.status === "starting" && !queueActive && <button className="secondary" onClick={() => void action("/api/session", "DELETE")}>Stop</button>}</div>
+            <div className="empty"><p role="status">{state.status === "starting" ? `Starting Copilot in ${state.cwd}…` : "Stopping session…"}</p>{state.status === "starting" && !queueActive && <button className="secondary" disabled={replacingSession} onClick={() => void action("/api/session", "DELETE")}>Stop</button>}</div>
           ) : state?.status !== "ready" ? (
             <div className="empty"><div className="empty-icon"><MessageSquare size={22} /></div><h3>Ready when you are</h3><p>Start a session to work with Copilot in your local workspace.</p>
               <button className="primary" disabled={!selectedWorkspace || busy || !connected || queueActive} onClick={() => {

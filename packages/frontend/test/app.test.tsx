@@ -44,9 +44,15 @@ let taskHandler: ((url: string, method: string, body: string | undefined) => Res
 let directoryHandler: ((url: string) => Response) | null = null;
 let queueHandler: (() => Response | Promise<Response>) | null = null;
 let githubHandler: ((url: string, method: string, body: string | undefined) => Response | Promise<Response>) | null = null;
+let sessionHandler: ((method: string) => Response | Promise<Response>) | null = null;
+let promptHandler: (() => Response | Promise<Response>) | null = null;
+let configHandler: (() => Response | Promise<Response>) | null = null;
 globalThis.fetch = async (input, init) => {
   const url = String(input);
   requests.push({ url, method: init?.method ?? "GET", body: typeof init?.body === "string" ? init.body : undefined });
+  if (url === "/api/session" && sessionHandler) return sessionHandler(init?.method ?? "GET");
+  if (url === "/api/prompt" && promptHandler) return promptHandler();
+  if (url === "/api/config" && configHandler) return configHandler();
   if (url === "/api/queue" && init?.method === "POST" && queueHandler) return queueHandler();
   if (url.startsWith("/api/github") && githubHandler) return githubHandler(url, init?.method ?? "GET", typeof init?.body === "string" ? init.body : undefined);
   if (url.startsWith("/api/tasks") && taskHandler) return taskHandler(url, init?.method ?? "GET", typeof init?.body === "string" ? init.body : undefined);
@@ -64,6 +70,9 @@ afterEach(() => {
   directoryHandler = null;
   queueHandler = null;
   githubHandler = null;
+  sessionHandler = null;
+  promptHandler = null;
+  configHandler = null;
   dom.window.localStorage.clear();
   dom.window.history.replaceState(null, "", "/");
   dom.window.confirm = () => true;
@@ -250,6 +259,138 @@ test("an active session replaces the saved workspace", async () => {
   assert.ok(ui.getByText("/active"));
   await waitFor(() => assert.equal(dom.window.localStorage.getItem("lao.workspace"), "/active"));
 });
+
+test("replaces a session in its current workspace after confirmation and clears the draft", async () => {
+  let resolveStop!: (response: Response) => void;
+  let resolveStart!: (response: Response) => void;
+  sessionHandler = (method) => new Promise<Response>((resolve) => {
+    if (method === "DELETE") resolveStop = resolve;
+    else resolveStart = resolve;
+  });
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  const state = {
+    status: "ready", cwd: "/active", error: null, promptPending: false, foreground: null,
+    transcript: [], configOptions: [], modes: null, interactions: [],
+  };
+  await act(() => { FakeEventSource.current.onopen?.(); FakeEventSource.current.state(state); });
+  const input = ui.getByLabelText("Message Copilot") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "unsent draft" } });
+  dom.window.confirm = () => false;
+  fireEvent.click(ui.getByRole("button", { name: "New session" }));
+  assert.equal(requests.filter((entry) => entry.url === "/api/session").length, 0);
+  assert.equal(input.value, "unsent draft");
+
+  dom.window.confirm = () => true;
+  await act(() => FakeEventSource.current.state({ ...state, promptPending: true, interactions: [{
+    id: "request-1", kind: "permission", request: { toolCall: {}, options: [] },
+  }] }));
+  fireEvent.click(ui.getByRole("button", { name: "New session" }));
+  fireEvent.click(ui.getByRole("button", { name: "New session" }));
+  assert.deepEqual(requests.filter((entry) => entry.url === "/api/session").map((entry) => entry.method), ["DELETE"]);
+  assert.equal((ui.getByRole("button", { name: "New session" }) as HTMLButtonElement).disabled, true);
+  await act(() => resolveStop(new Response(JSON.stringify({ ok: true }), { status: 200 })));
+  await waitFor(() => assert.deepEqual(requests.filter((entry) => entry.url === "/api/session").map((entry) => [entry.method, entry.body]), [
+    ["DELETE", "{}"], ["POST", '{"cwd":"/active"}'],
+  ]));
+  assert.equal(input.value, "");
+  await act(() => FakeEventSource.current.state({ ...state, status: "starting" }));
+  assert.equal((ui.getByRole("button", { name: "Stop" }) as HTMLButtonElement).disabled, true);
+  await act(() => resolveStart(new Response(JSON.stringify({ ok: true }), { status: 201 })));
+});
+
+test("reports replacement failures and only clears the draft after a successful stop", async () => {
+  let failStop = true;
+  sessionHandler = (method) => new Response(JSON.stringify({ error: method === "DELETE" ? "Stop failed" : "Start failed" }), {
+    status: method === "DELETE" && !failStop ? 200 : 500,
+  });
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  await act(() => {
+    FakeEventSource.current.onopen?.();
+    FakeEventSource.current.state({
+      status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null,
+      transcript: [], configOptions: [], modes: null, interactions: [],
+    });
+  });
+  const input = ui.getByLabelText("Message Copilot") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "draft" } });
+  fireEvent.click(ui.getByRole("button", { name: "New session" }));
+  assert.match((await ui.findByRole("alert")).textContent ?? "", /Stop failed/);
+  assert.equal(input.value, "draft");
+  assert.deepEqual(requests.filter((entry) => entry.url === "/api/session").map((entry) => entry.method), ["DELETE"]);
+  failStop = false;
+  fireEvent.click(ui.getByRole("button", { name: "New session" }));
+  await waitFor(() => assert.match(ui.getByRole("alert").textContent ?? "", /Start failed/));
+  assert.equal(input.value, "");
+});
+
+test("keeps replacement locked when an earlier request finishes and hides it during task runs", async () => {
+  let resolvePrompt!: (response: Response) => void;
+  let resolveStop!: (response: Response) => void;
+  promptHandler = () => new Promise<Response>((resolve) => { resolvePrompt = resolve; });
+  sessionHandler = (method) => method === "DELETE"
+    ? new Promise<Response>((resolve) => { resolveStop = resolve; })
+    : new Response("{}", { status: 201 });
+  const ui = render(<App />);
+  await ui.findByText("/workspace");
+  await act(() => {
+    FakeEventSource.current.onopen?.();
+    FakeEventSource.current.state({
+      status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null,
+      transcript: [], configOptions: [], modes: null, interactions: [],
+    });
+  });
+  fireEvent.change(ui.getByLabelText("Message Copilot"), { target: { value: "work" } });
+  fireEvent.click(ui.getByRole("button", { name: "Send" }));
+  fireEvent.click(ui.getByRole("button", { name: "New session" }));
+  await act(() => resolvePrompt(new Response("{}", { status: 202 })));
+  assert.equal((ui.getByRole("button", { name: "Stop session" }) as HTMLButtonElement).disabled, true);
+  assert.equal((ui.getByRole("button", { name: "New session" }) as HTMLButtonElement).disabled, true);
+  await act(() => resolveStop(new Response("{}", { status: 200 })));
+  await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/session" && entry.method === "POST")));
+  await act(() => FakeEventSource.current.queue({
+    revision: 1, status: "running", directory: "/workspace", current: null, phase: "waiting", completed: 0, total: 1, error: null,
+  }));
+  assert.equal(ui.queryByRole("button", { name: "New session" }), null);
+});
+
+for (const control of ["mode selector", "legacy mode selector", "keyboard"] as const) {
+  test(`keeps Stop session available during a mode change via ${control}`, async () => {
+    let resolveConfig!: (response: Response) => void;
+    let resolveStop!: (response: Response) => void;
+    configHandler = () => new Promise<Response>((resolve) => { resolveConfig = resolve; });
+    sessionHandler = () => new Promise<Response>((resolve) => { resolveStop = resolve; });
+    const ui = render(<App />);
+    await ui.findByText("/workspace");
+    await act(() => {
+      FakeEventSource.current.onopen?.();
+      FakeEventSource.current.state({
+        status: "ready", cwd: "/workspace", error: null, promptPending: false, foreground: null,
+        transcript: [], interactions: [],
+        configOptions: control === "legacy mode selector" ? [] : [{
+          id: "mode", type: "select", category: "mode", name: "Mode", currentValue: "plan",
+          options: [{ value: "plan", name: "Plan" }, { value: "interactive", name: "Interactive" }],
+        }],
+        modes: { currentModeId: "plan", availableModes: [{ id: "plan", name: "Plan" }, { id: "interactive", name: "Interactive" }] },
+      });
+    });
+    const stop = ui.getByRole("button", { name: "Stop session" }) as HTMLButtonElement;
+    if (control === "keyboard") fireEvent.keyDown(ui.getByLabelText("Message Copilot"), { key: "Tab" });
+    else fireEvent.change(ui.getByRole("combobox", { name: "Mode" }), { target: { value: "interactive" } });
+    assert.ok(requests.some((entry) => entry.url === "/api/config"));
+    assert.equal((ui.getByRole("combobox", { name: "Mode" }) as HTMLSelectElement).disabled, true);
+    assert.equal(stop.disabled, false);
+    fireEvent.click(stop);
+    assert.equal(stop.disabled, true);
+    assert.ok(requests.some((entry) => entry.url === "/api/session" && entry.method === "DELETE"));
+    await act(() => resolveConfig(new Response("{}")));
+    assert.equal(stop.disabled, true);
+    await act(() => resolveStop(new Response(JSON.stringify({ error: "Stop failed" }), { status: 500 })));
+    assert.equal(stop.disabled, false);
+    assert.match(ui.getByRole("alert").textContent ?? "", /Stop failed/);
+  });
+}
 
 test("shows the selected model and reported context usage in the session", async () => {
   const ui = render(<App />);

@@ -17,6 +17,8 @@ A Git workspace also offers an import dialog listing all open issues from the Gi
 
 A user can either start a regular session or start the task queue, which sequentially runs open tasks in order. Starting the queue switches to Session and replaces the current session. Each task starts in a fresh session with the Auto model and Plan mode. Completing a task marks it done and immediately starts the next task in a new session; after the last task, the final session remains open.
 
+For a regular session, New session confirms before stopping the current session and starting a fresh one in the same workspace. The old conversation is not restored and the unsent draft is cleared after the session stops, even if the new session fails to start. The action can interrupt ongoing work or pending interactions and is unavailable while a task run or queue is active.
+
 ## Task
 
 A task should contain below fields
@@ -32,6 +34,8 @@ The dark workspace interface supports browsing directories, creating and editing
 On mobile, all modals fill the screen and their content scrolls; the task prompt editor spans the modal's full width. The session prompt composer stays at the bottom, spans the screen width, and uses a single compact action row with truncated selected values and icon-only Send and Cancel buttons. Full model and mode names remain available in the selection menus. The composer and new/edit task modal inputs use 16px text to prevent automatic focus zoom while preserving pinch-to-zoom.
 
 In the chat composer, Enter inserts a newline and Shift+Enter sends the prompt. Tab cycles to the next available mode and Shift+Tab cycles to the previous mode, keeping focus in the composer. Sending by keyboard or the Send button keeps focus in the input; it becomes read-only while Copilot is working and editable again when ready, without moving focus from another control if the user has navigated away.
+
+Stop session remains available during mode and model changes without briefly dimming. It is disabled while disconnected or while a session start, stop, or replacement request is pending.
 
 The chat input border follows the active agent mode: soft lavender (`#C4B5FD`) for Plan, peach (`#FDBA74`) for Interactive (including Agent and Ask), and teal (`#5EEAD4`) for Autopilot. Focus borders use the same colors on desktop and mobile. Unknown or unavailable modes retain the neutral border.
 
