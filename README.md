@@ -24,6 +24,8 @@ For a Git workspace, **Import GitHub issues** lists all open issues from the Git
 
 The selected workspace path is saved in browser local storage and restored on reload. An active session or queue takes precedence over the saved selection.
 
+The selected Session or Tasks view is saved in the URL as `?view=session` or `?view=tasks`, so it survives reloads and supports browser navigation.
+
 Select **Start queue** in Tasks to run the workspace's open tasks in their saved order. Starting immediately switches to Session and stops and replaces any current session. Each task starts a fresh session with the Auto model and Plan mode, then sends its prompt. Interact with Copilot in Session to review and approve the plan, answer questions, and complete the work. Once satisfied, use **Complete task** while the session is idle; Lao marks it done and immediately starts the next task in a new session. The final session remains open. CLI permissions still require your attention; Lao does not automatically approve them.
 
 The queue locks task editing in that workspace while running. **Stop queue** cancels the current task and closes its session; failures also stop the queue. An interrupted or failed task remains in progress: change its status back to open to retry it. Queue progress survives browser reloads but not a backend restart; no queue resumes automatically. In-progress and done tasks are skipped when starting a queue.

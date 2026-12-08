@@ -9,6 +9,8 @@ LAO leverages the agent client protocol to interact with the agent locally and s
 
 A user starts with selecting a local directory in the workspace browser modal. This is where agent will start a session.
 
+A `view` URL parameter selects Session (`session`, the default) or Tasks (`tasks`), preserving the selected view across reloads and browser navigation.
+
 A user can also create and sort tasks for the given directory.
 
 A Git workspace also offers an import dialog listing all open issues from the GitHub repository resolved by the backend's authenticated GitHub CLI. Selecting issues creates new open tasks in selection order, copying each issue title and Markdown description to the task name and prompt. An empty description uses the issue title as the prompt. Importing again creates additional tasks rather than updating or linking existing tasks; GitHub issues are not changed. Importing is locked while the workspace task queue runs. Missing GitHub access or a usable remote is reported in the dialog.

@@ -65,8 +65,34 @@ afterEach(() => {
   queueHandler = null;
   githubHandler = null;
   dom.window.localStorage.clear();
+  dom.window.history.replaceState(null, "", "/");
   dom.window.confirm = () => true;
   mobile = false;
+});
+
+test("persists the selected view in the URL and follows browser navigation", async () => {
+  dom.window.history.replaceState(null, "", "/?other=value#section");
+  dom.window.localStorage.setItem("lao.workspace", "/workspace");
+  const first = render(<App />);
+  fireEvent.click(first.getByRole("button", { name: "Tasks" }));
+  assert.equal(dom.window.location.search, "?other=value&view=tasks");
+  assert.equal(dom.window.location.hash, "#section");
+  first.unmount();
+
+  const restored = render(<App />);
+  assert.ok(restored.getByRole("heading", { name: "Tasks", level: 2 }));
+  await act(() => FakeEventSource.current.queue({
+    revision: 1, status: "running", directory: "/workspace", current: null, phase: "waiting", completed: 0, total: 1, error: null,
+  }));
+  assert.ok(restored.getByRole("heading", { name: "Tasks", level: 2 }));
+  fireEvent.click(restored.getByRole("button", { name: "Session" }));
+  assert.equal(new URLSearchParams(dom.window.location.search).get("view"), "session");
+  dom.window.history.replaceState(null, "", "/?view=tasks");
+  fireEvent.popState(dom.window);
+  assert.ok(restored.getByRole("heading", { name: "Tasks", level: 2 }));
+  dom.window.history.replaceState(null, "", "/?view=invalid");
+  fireEvent.popState(dom.window);
+  assert.ok(restored.getByRole("heading", { name: "Session", level: 2 }));
 });
 
 test("imports selected GitHub issues into the current workspace and refreshes tasks", async () => {
@@ -485,6 +511,7 @@ test("starts and controls a queue while protecting task edits", async () => {
   await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/queue/complete")));
   await act(() => FakeEventSource.current.queue({ ...queue, revision: 3, completed: 1, phase: "starting" }));
   assert.ok(ui.getByLabelText("Message Copilot"));
+  assert.equal(new URLSearchParams(dom.window.location.search).get("view"), "session");
   fireEvent.click(ui.getByRole("button", { name: "Stop queue" }));
   await waitFor(() => assert.ok(requests.some((entry) => entry.url === "/api/queue" && entry.method === "DELETE")));
   await act(() => FakeEventSource.current.queue({ ...queue, status: "failed", error: "Agent failed" }));

@@ -9,7 +9,19 @@ import { useAgentAlerts } from "./alerts";
 
 type Directory = { path: string; parent: string; directories: Array<{ name: string; path: string }> };
 type FormValue = string | number | boolean | string[];
+type View = "conversation" | "tasks";
 const workspaceStorageKey = "lao.workspace";
+
+function readView(): View {
+  return new URLSearchParams(window.location.search).get("view") === "tasks" ? "tasks" : "conversation";
+}
+
+function updateViewUrl(view: View, replace = false) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("view", view === "conversation" ? "session" : "tasks");
+  if (replace) window.history.replaceState(window.history.state, "", url);
+  else window.history.pushState(window.history.state, "", url);
+}
 
 function readWorkspace(): { path: string | null; error: string } {
   try {
@@ -39,7 +51,7 @@ export function App() {
   const [focusReviewFeedback, setFocusReviewFeedback] = useState(false);
   const [workspace, setWorkspace] = useState<string | null>(savedWorkspace.path);
   const [browsing, setBrowsing] = useState(!savedWorkspace.path);
-  const [view, setView] = useState<"conversation" | "tasks">("conversation");
+  const [view, setView] = useState<View>(readView);
   const conversationRef = useRef<HTMLElement>(null);
   const composerRef = useRef<HTMLFormElement>(null);
   const browserRef = useRef<HTMLDialogElement>(null);
@@ -54,6 +66,17 @@ export function App() {
     (queueActive && queue.phase !== "waiting");
   const canSendPrompt = Boolean(prompt.trim()) && !busy && connected && Boolean(state) &&
     !state?.promptPending && !state?.planActionPending && (!queueActive || queue.phase === "waiting");
+
+  function selectView(next: View, replace = false) {
+    updateViewUrl(next, replace);
+    setView(next);
+  }
+
+  useEffect(() => {
+    const onPopState = () => setView(readView());
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
 
   useEffect(() => {
     if (!workspace) return;
@@ -93,9 +116,9 @@ export function App() {
       const previous = previousQueue.current;
       previousQueue.current = next;
       setQueue(next);
-      if (next.status === "running" &&
-          (previous?.status !== "running" || next.completed > previous.completed)) {
-        setView("conversation");
+      if (previous && next.status === "running" &&
+          (previous.status !== "running" || next.completed > previous.completed)) {
+        selectView("conversation", true);
       }
       if ((next.status === "running" || next.status === "stopping") && next.directory) {
         setWorkspace(next.directory);
@@ -176,6 +199,12 @@ export function App() {
     }
   }
 
+  async function startTaskQueue(directory: string, taskId?: string) {
+    if (await action("/api/queue", "POST", { directory, ...(taskId ? { taskId } : {}) })) {
+      selectView("conversation", true);
+    }
+  }
+
   async function sendPrompt(event: FormEvent) {
     event.preventDefault();
     if (!canSendPrompt) return;
@@ -225,8 +254,8 @@ export function App() {
         {!active && !queueActive && <button className="secondary full" onClick={() => setBrowsing(true)}>Browse directories</button>}
         <div className="sidebar-label nav-label">WORKSPACE VIEWS</div>
         <nav aria-label="Workspace views">
-          <button className={view === "conversation" ? "nav-item selected" : "nav-item"} onClick={() => setView("conversation")}><MessageSquare size={17} /> Session {Boolean(state?.interactions.length) && <span className="pending-indicator">Needs attention</span>}</button>
-          <button className={view === "tasks" ? "nav-item selected" : "nav-item"} onClick={() => setView("tasks")}><ListTodo size={17} /> Tasks</button>
+          <button className={view === "conversation" ? "nav-item selected" : "nav-item"} onClick={() => { if (view !== "conversation") selectView("conversation"); }}><MessageSquare size={17} /> Session {Boolean(state?.interactions.length) && <span className="pending-indicator">Needs attention</span>}</button>
+          <button className={view === "tasks" ? "nav-item selected" : "nav-item"} onClick={() => { if (view !== "tasks") selectView("tasks"); }}><ListTodo size={17} /> Tasks</button>
         </nav>
         <div className="sidebar-footer"><span role="status" className={connected ? "connection connected" : "connection disconnected"}><i />{connected ? "Connected" : "Reconnecting…"}</span><p>Running locally on your machine</p></div>
       </aside>
@@ -246,7 +275,7 @@ export function App() {
           <div className="actions"><button className="primary" disabled={busy || !connected || queue.phase !== "waiting" || state?.status !== "ready" || state.promptPending || state.planActionPending || state.interactions.length > 0} onClick={() => void action("/api/queue/complete")}>Complete task</button>
             <button className="secondary" disabled={busy || !connected || queue.status !== "running"} onClick={() => void action("/api/queue", "DELETE")}>Stop queue</button></div>
         </section>}
-        {view === "tasks" && (selectedWorkspace ? <TaskPanel key={selectedWorkspace} directory={selectedWorkspace} queueActive={queueActive} connected={connected} actionBusy={busy} queueRevision={queue?.revision ?? 0} startQueue={() => { void action("/api/queue", "POST", { directory: selectedWorkspace }); }} runTask={(taskId) => { void action("/api/queue", "POST", { directory: selectedWorkspace, taskId }); }} /> : <div className="empty"><h3>Select a workspace first</h3><p>Tasks are stored per local directory.</p><button className="primary" onClick={() => setBrowsing(true)}>Choose a workspace</button></div>)}
+        {view === "tasks" && (selectedWorkspace ? <TaskPanel key={selectedWorkspace} directory={selectedWorkspace} queueActive={queueActive} connected={connected} actionBusy={busy} queueRevision={queue?.revision ?? 0} startQueue={() => { void startTaskQueue(selectedWorkspace); }} runTask={(taskId) => { void startTaskQueue(selectedWorkspace, taskId); }} /> : <div className="empty"><h3>Select a workspace first</h3><p>Tasks are stored per local directory.</p><button className="primary" onClick={() => setBrowsing(true)}>Choose a workspace</button></div>)}
         {view === "conversation" && <>
           {state?.status === "starting" || state?.status === "stopping" ? (
             <div className="empty"><p role="status">{state.status === "starting" ? `Starting Copilot in ${state.cwd}…` : "Stopping session…"}</p>{state.status === "starting" && !queueActive && <button className="secondary" onClick={() => void action("/api/session", "DELETE")}>Stop</button>}</div>
