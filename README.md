@@ -34,13 +34,31 @@ Sessions start with the Copilot Auto model; you can choose another available mod
 
 The Session view shows activity beside context usage while the agent is working, and indicates when it needs attention. Select **Enable alerts** to allow browser notifications and sound when an agent response finishes successfully, or when permission, an answer, or plan review is needed. A plan review produces one alert instead of a separate completion alert. Alerts also occur while Lao is focused; use **Disable alerts** to turn them off. Each open tab can alert independently.
 
-Alerts are best-effort while the page is open and connected; events missed while disconnected or closed are not replayed. Notifications require browser and operating-system permission and a supported secure context. Loopback usually qualifies, but Tailscale HTTP may not. Browser audio policies may require interaction with the page after reopening it, and device settings can mute sound.
+Alerts are best-effort while the page is open and connected; events missed while disconnected or closed are not replayed. Notifications require browser and operating-system permission and a supported secure context. Loopback usually qualifies; use Tailscale Serve HTTPS for remote browser notifications. Browser permissions are per origin, so enable alerts again after changing URLs. Browser audio policies may require interaction with the page after reopening it, and device settings can mute sound.
 
 One session can be active at a time. Reloading or disconnecting the browser leaves the session running and restores its in-memory state on reconnect. Stop the session in the UI when finished; stopping the backend ends it and its conversation cannot be restored in Lao. Copilot may manage its own session data separately.
 
 The directory browser and agent run with the backend user's filesystem and process permissions; choosing a directory does not sandbox the agent. Lao has no user authentication. Do not expose it to untrusted networks or users.
 
-## Tailscale access
+## Tailscale HTTPS access
+
+Enable MagicDNS and HTTPS certificates in your tailnet, then configure the built app to listen on loopback behind Tailscale Serve. Set this in `packages/backend/.env` and leave `TAILSCALE_IP` and `TAILSCALE_HOSTNAME` unset:
+
+```dotenv
+TAILSCALE_SERVE_HOSTNAME=my-server.example-tailnet.ts.net
+```
+
+Use the server's full MagicDNS name. Run `pnpm build` and `pnpm --filter @lao/backend start`, then in a separate terminal run:
+
+```sh
+tailscale serve 6001
+```
+
+Substitute the configured backend `PORT` if it differs. This command runs in the foreground; consult `tailscale serve --help` for background operation. Check `tailscale serve status` and open the displayed `https://my-server.example-tailnet.ts.net` URL on an authorized tailnet device. Select **Enable alerts** and allow notifications in the browser and operating system. Tailscale must be connected on both devices. The development frontend remains loopback-only.
+
+Tailscale Serve handles HTTPS and proxies to Lao on `127.0.0.1`; Lao does not terminate TLS itself. Restrict access using Tailscale access controls: Lao has no user authentication, and anyone who can reach it can operate the agent with the backend user's permissions. Use Serve, not Tailscale Funnel, which exposes services publicly.
+
+## Direct Tailscale HTTP access
 
 The built app can optionally listen on the server's Tailscale IPv4 address. With MagicDNS enabled, add both values to `packages/backend/.env`:
 
@@ -51,13 +69,13 @@ TAILSCALE_HOSTNAME=my-server.example-tailnet.ts.net
 
 Use the address shown by `tailscale ip -4` and the server's actual MagicDNS name. Run `pnpm build` and `pnpm --filter @lao/backend start`, then open `http://my-server.example-tailnet.ts.net:6001` from an authorized tailnet device (substitute `PORT` if changed). Tailscale must be connected on the server and client. In this mode the backend listens only on that Tailscale address, not loopback; the development frontend remains loopback-only and is not supported for remote access.
 
-Unset both variables to return to the default local development setup. The configured IPv4 address must be in Tailscale's `100.64.0.0/10` range.
+Unset both variables to return to the default local development setup. The configured IPv4 address must be in Tailscale's `100.64.0.0/10` range. Do not combine these variables with `TAILSCALE_SERVE_HOSTNAME`.
 
 Restrict tailnet access to trusted devices and users. Anyone able to reach Lao can operate the agent with the backend user's permissions. Tailscale protects traffic between devices, but Lao itself provides neither authentication nor HTTPS. Host and origin checks remain enabled; use the configured hostname rather than the IP address.
 
 ## Backend configuration
 
-Copy `packages/backend/.env.example` to `packages/backend/.env` and set `DATABASE_URL` to the SQLite database file path. Relative paths are resolved from the backend package directory when using its pnpm scripts. `PORT` defaults to 6001; avoid browser-blocked ports such as 6000. `TAILSCALE_IP` and `TAILSCALE_HOSTNAME` are optional and must be set together; without them the backend listens on loopback. The backend can start without a database; `DATABASE_URL` is required when opening the database or running Drizzle Kit.
+Copy `packages/backend/.env.example` to `packages/backend/.env` and set `DATABASE_URL` to the SQLite database file path. Relative paths are resolved from the backend package directory when using its pnpm scripts. `PORT` defaults to 6001; avoid browser-blocked ports such as 6000. `TAILSCALE_IP` and `TAILSCALE_HOSTNAME` are optional and must be set together for direct HTTP; alternatively, set `TAILSCALE_SERVE_HOSTNAME` for HTTPS via Serve. With neither mode, the backend listens on loopback. The backend can start without a database; `DATABASE_URL` is required when opening the database or running Drizzle Kit.
 
 Define tables in `packages/backend/src/db/schema.ts`, then run `pnpm --filter @lao/backend db:generate` to generate migrations and `pnpm --filter @lao/backend db:migrate` to apply them. SQLite creates the database file when it is first opened.
 

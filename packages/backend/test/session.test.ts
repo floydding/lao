@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { get } from "node:http";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { serve } from "@hono/node-server";
 import { SessionManager, type SessionState } from "../src/session.js";
 import { createApp } from "../src/app.js";
 import { networkConfig } from "../src/network.js";
@@ -322,6 +324,72 @@ test("enables only the configured Tailscale host and preserves origin protection
   assert.equal((await app.request("/api/session", { method: "POST", headers: { ...headers, origin: "http://evil.example" }, body: "{}" })).status, 403);
   const defaultPortApp = createApp(manager(), 80, undefined, undefined, network.hostname);
   assert.equal((await defaultPortApp.request("/api/state", { headers: { host: "server.tail.ts.net", origin: "http://server.tail.ts.net" } })).status, 200);
+});
+
+test("validates loopback-backed Tailscale Serve configuration", () => {
+  assert.deepEqual(networkConfig({ TAILSCALE_SERVE_HOSTNAME: "Server.Tail.ts.net" }), {
+    address: "127.0.0.1", serveHostname: "server.tail.ts.net",
+  });
+  for (const value of ["", "server", "tail.ts.net", "server.tail.ts.net:443", "*.tail.ts.net", "server.tail.example"]) {
+    assert.throws(() => networkConfig({ TAILSCALE_SERVE_HOSTNAME: value }), /TAILSCALE_SERVE_HOSTNAME/);
+  }
+  assert.throws(() => networkConfig({ TAILSCALE_SERVE_HOSTNAME: "server.tail.ts.net", TAILSCALE_IP: "100.64.0.1" }), /cannot be combined/);
+  assert.throws(() => networkConfig({ TAILSCALE_SERVE_HOSTNAME: "server.tail.ts.net", TAILSCALE_HOSTNAME: "server.tail.ts.net" }), /cannot be combined/);
+});
+
+test("accepts only configured Tailscale Serve HTTPS hosts and origins", async () => {
+  const session = manager();
+  const app = createApp(session, 3000, undefined, undefined, undefined, "server.tail.ts.net");
+  const host = "server.tail.ts.net";
+  const origin = `https://${host}`;
+  assert.notEqual((await app.request("/", { headers: { host } })).status, 403);
+  assert.equal((await app.request("/api/state", { headers: { host, origin } })).status, 200);
+  assert.equal((await app.request("/api/state", { headers: { host: `${host}:443`, origin } })).status, 200);
+  assert.equal((await app.request("/api/state", { headers: { host: "127.0.0.1:6173", origin: "http://127.0.0.1:6173" } })).status, 200);
+  const headers = { host, origin, "content-type": "application/json" };
+  assert.equal((await app.request("/api/session", { method: "POST", headers, body: "{}" })).status, 400);
+  assert.equal((await app.request("/api/session", { method: "DELETE", headers, body: "{}" })).status, 200);
+  for (const bad of [
+    { host: "other.tail.ts.net", origin },
+    { host: `${host}:3000`, origin },
+    { host, origin: `http://${host}` },
+    { host, origin: "https://evil.example" },
+    { host, origin: `${origin}:444` },
+    { host: "127.0.0.1:3000", origin },
+    { host: "evil.example", origin, "x-forwarded-host": host, "x-forwarded-proto": "https" },
+  ]) {
+    assert.equal((await app.request("/api/state", { headers: bad })).status, 403);
+  }
+  assert.equal((await app.request("/api/session", { method: "POST", headers: { host, "content-type": "application/json", "x-forwarded-host": host, "x-forwarded-proto": "https" }, body: "{}" })).status, 403);
+  assert.equal((await app.request("/api/session", { method: "POST", headers: { host, origin }, body: "{}" })).status, 403);
+  assert.equal((await createApp(manager(), 3000).request("/api/state", { headers: { host, origin } })).status, 403);
+  const response = await app.request("/api/events", { headers: { host, origin } });
+  assert.equal(response.status, 200);
+  const reader = response.body!.getReader();
+  assert.match(new TextDecoder().decode((await reader.read()).value), /event: state/);
+  await reader.cancel();
+});
+
+test("accepts Serve-shaped requests over a loopback HTTP listener", async () => {
+  const app = createApp(manager(), 3000, undefined, undefined, undefined, "server.tail.ts.net");
+  const server = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: 0 });
+  try {
+    if (!server.listening) await new Promise<void>((resolve) => server.once("listening", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const url = `http://127.0.0.1:${address.port}/api/state`;
+    const request = (host: string) => new Promise<number | undefined>((resolve, reject) => {
+      get(url, { headers: {
+        host, origin: "https://server.tail.ts.net",
+        "x-forwarded-host": "server.tail.ts.net", "x-forwarded-proto": "https",
+      } }, (response) => { response.resume(); response.on("end", () => resolve(response.statusCode)); }).on("error", reject);
+    });
+    assert.equal(await request("server.tail.ts.net"), 200);
+    assert.equal(await request("evil.example"), 403);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
 });
 
 test("event stream provides a fresh snapshot after reconnect", async () => {

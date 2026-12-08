@@ -15,9 +15,10 @@ const manager = new SessionManager();
 const tasks = new TaskStore();
 const queue = new TaskQueue(manager, tasks);
 const network = networkConfig(process.env);
-const app = createApp(manager, port, tasks, queue, network.hostname);
+const app = createApp(manager, port, tasks, queue, network.hostname, network.serveHostname);
 const server = serve({ fetch: app.fetch, port, hostname: network.address }, (info) => {
   console.log(`Lao listening on http://${network.hostname ?? network.address}:${info.port}`);
+  if (network.serveHostname) console.log(`Tailscale Serve HTTPS endpoint: https://${network.serveHostname} (configure Serve separately)`);
 });
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {

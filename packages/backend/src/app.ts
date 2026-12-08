@@ -13,18 +13,25 @@ import { githubRoutes } from "./github.js";
 
 const frontend = fileURLToPath(new URL("../../frontend/dist/", import.meta.url));
 
-export function createApp(manager: SessionManager, port: number, taskStore = new TaskStore(), queue = new TaskQueue(manager, taskStore), hostname?: string): Hono {
+export function createApp(manager: SessionManager, port: number, taskStore = new TaskStore(), queue = new TaskQueue(manager, taskStore), hostname?: string, serveHostname?: string): Hono {
   const app = new Hono();
-  const allowedHosts = new Set([`127.0.0.1:${port}`, "127.0.0.1:6173"]);
+  const allowedOrigins = new Map([
+    [`127.0.0.1:${port}`, `http://127.0.0.1:${port}`],
+    ["127.0.0.1:6173", "http://127.0.0.1:6173"],
+  ]);
   if (hostname) {
-    allowedHosts.add(`${hostname}:${port}`);
-    if (port === 80) allowedHosts.add(hostname);
+    allowedOrigins.set(`${hostname}:${port}`, `http://${hostname}:${port}`);
+    if (port === 80) allowedOrigins.set(hostname, `http://${hostname}`);
+  }
+  if (serveHostname) {
+    allowedOrigins.set(serveHostname, `https://${serveHostname}`);
+    allowedOrigins.set(`${serveHostname}:443`, `https://${serveHostname}`);
   }
 
   app.use("*", async (c, next) => {
     const host = c.req.header("host");
     const origin = c.req.header("origin");
-    if (!host || !allowedHosts.has(host) || (origin && origin !== `http://${host}`)) {
+    if (!host || !allowedOrigins.has(host) || (origin && origin !== allowedOrigins.get(host))) {
       return c.json({ error: "Untrusted host or origin" }, 403);
     }
     if (c.req.path.startsWith("/api/") && c.req.method !== "GET") {
